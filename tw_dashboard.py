@@ -35,7 +35,7 @@ from datetime import datetime, timedelta, timezone
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 PORT = 8765
-APP_VERSION = 30                 # 自動更新用的版本號(整數)
+APP_VERSION = 31                 # 自動更新用的版本號(整數)
 CACHE_SECONDS = 540      # 日資料快取
 RT_CACHE_SECONDS = 15    # 即時報價快取
 TW_TZ = timezone(timedelta(hours=8))
@@ -944,6 +944,16 @@ HTML = r"""<!DOCTYPE html>
   th:first-child, td:first-child { text-align:left; padding-left:14px; }
   td { padding:7px 9px; text-align:right; border-bottom:1px solid var(--surface-2); white-space:nowrap; }
   tbody tr { cursor:pointer; }
+  th .sh { background:none; border:none; padding:0; font:inherit; color:inherit; cursor:pointer; white-space:nowrap; }
+  th .sh:hover { color:var(--text); }
+  th .sh.on { color:var(--accent); }
+  th .si { display:inline-block; width:12px; font-size:10px; text-align:center; }
+  .grip { display:inline-flex; align-items:center; vertical-align:-2px; width:12px; margin:0 5px 0 -6px;
+    cursor:grab; fill:var(--faint); opacity:.45; }
+  tbody tr:hover .grip { opacity:1; }
+  tr.dragging { opacity:.4; }
+  tr.drop-before > td { box-shadow:inset 0 2px 0 var(--accent); }
+  tr.drop-after > td { box-shadow:inset 0 -2px 0 var(--accent); }
   @media (hover:hover) { tbody tr:hover { background:var(--surface-2); } }
   tbody tr.sel { background:var(--surface-2); box-shadow:inset 3px 0 0 var(--accent); }
   .code { color:var(--accent); font-weight:600; }
@@ -1160,7 +1170,7 @@ HTML = r"""<!DOCTYPE html>
 (() => {
   const DEFAULT_WATCHLIST = ["2330","2317","2454","1503","1513","1519"];
   const LS = { wl:"tw-watchlist", hold:"tw-holdings", auto:"tw-refresh-min", fee:"tw-feecfg", theme:"tw-theme", last:"tw-lastknown",
-               us:"tw-us-watchlist", tab:"tw-wl-tab", ticker:"tw-ticker" };
+               us:"tw-us-watchlist", tab:"tw-wl-tab", ticker:"tw-ticker", sort:"tw-wl-sort" };
 
   let watchlist = DEFAULT_WATCHLIST.slice(), holdings = {};
   let feeCfg = { disc:0.6, inclFee:false, net:true };
@@ -1182,9 +1192,23 @@ HTML = r"""<!DOCTYPE html>
   const US_IDX_LIST = [["^GSPC", "S&P 500"], ["^IXIC", "那斯達克"], ["^SOX", "費城半導體"], ["^DJI", "道瓊"]];
   const CMD_LIST = [["GC=F", "黃金"], ["CL=F", "西德州原油"], ["BZ=F", "布蘭特原油"], ["TWD=X", "美元/台幣"]];
   const US_NAMES = Object.fromEntries(US_IDX_LIST.concat(CMD_LIST));
-  const THEAD_TW = `<tr><th>代號 / 名稱</th><th>成交價 / 漲跌</th><th>持有股數</th><th>持有均價</th>
-    <th>市值 / 成本</th><th>損益 / 報酬率</th><th></th></tr>`;
-  const THEAD_US = `<tr><th>代號 / 名稱</th><th>價格 / 漲跌</th><th>狀態</th><th>報價時間(台灣)</th><th></th></tr>`;
+  // 排序:點欄位標題切換「由大到小 → 由小到大 → 自訂順序」;拖曳左側把手可自訂順序
+  let sortSpec = { tw: { k: "", d: -1 }, us: { k: "", d: -1 } };
+  const SORT_COLS = {
+    tw: [["code", "代號 / 名稱"], ["pct", "成交價 / 漲跌"], [null, "持有股數"], [null, "持有均價"], ["mv", "市值 / 成本"], ["pl", "損益 / 報酬率"]],
+    us: [["code", "代號 / 名稱"], ["pct", "價格 / 漲跌"], [null, "狀態"], [null, "報價時間(台灣)"]],
+  };
+  function theadHtml(tab) {
+    const sp = sortSpec[tab];
+    return "<tr>" + SORT_COLS[tab].map(([k, label]) => {
+      if (!k) return `<th>${label}</th>`;
+      const on = sp.k === k;
+      return `<th><button class="sh${on ? " on" : ""}" data-sort="${k}" title="點一下排序;再點一下反向;第三下恢復自訂順序">${label}`
+        + `<span class="si">${on ? (sp.d === -1 ? "▼" : "▲") : ""}</span></button></th>`;
+    }).join("") + "<th></th></tr>";
+  }
+  const GRIP = `<span class="grip" draggable="true" title="拖曳調整順序" aria-hidden="true"><svg width="8" height="14" viewBox="0 0 8 14">`
+    + [2, 7, 12].map(y => `<circle cx="2" cy="${y}" r="1.2"/><circle cx="6" cy="${y}" r="1.2"/>`).join("") + `</svg></span>`;
   const chart = { code:"t00", range:"today", data:null, loading:false, error:null, req:0, hover:[] };
 
   const $ = id => document.getElementById(id);
@@ -1204,7 +1228,7 @@ HTML = r"""<!DOCTYPE html>
     try { localStorage.setItem(k, typeof v === "string" ? v : JSON.stringify(v)); } catch (e) {}
     if (SYNC_KEYS.includes(k)) pushState();
   };
-  const SYNC_KEYS = [LS.wl, LS.hold, LS.fee, LS.last, LS.theme, LS.auto, LS.us, LS.tab, LS.ticker];
+  const SYNC_KEYS = [LS.wl, LS.hold, LS.fee, LS.last, LS.theme, LS.auto, LS.us, LS.tab, LS.ticker, LS.sort];
   const postJSON = (path, body) => fetch(path, { method: "POST", headers: { "X-TW": "1", "Content-Type": "application/json" },
                                                  body: JSON.stringify(body || {}) });
   let pushTimer = null;
@@ -1236,6 +1260,8 @@ HTML = r"""<!DOCTYPE html>
       if (lk && typeof lk === "object") lastKnown = lk;
       const us = JSON.parse(localStorage.getItem(LS.us) || "null");
       if (Array.isArray(us)) usWatchlist = us;
+      const so = JSON.parse(localStorage.getItem(LS.sort) || "null");
+      if (so && typeof so === "object") for (const t of ["tw", "us"]) if (so[t] && typeof so[t] === "object") sortSpec[t] = { k: so[t].k || "", d: so[t].d === 1 ? 1 : -1 };
       const tb = localStorage.getItem(LS.tab);
       if (tb === "tw" || tb === "us") wlTab = tb;
     } catch (e) {}
@@ -1409,7 +1435,7 @@ HTML = r"""<!DOCTYPE html>
     $("code-input").placeholder = wlTab === "us" ? "美股代號,如 NVDA、TSM" : "代號或名稱,如 台積電";
   }
   function renderUSTable() {
-    $("stock-tbody").innerHTML = usWatchlist.length ? usWatchlist.map(sym => {
+    $("stock-tbody").innerHTML = usWatchlist.length ? ordered(usWatchlist, "us").map(sym => {
       const q = usQuotes[sym], key = "us:" + sym, on = chart.code === key;
       const rm = `<button class="rm" data-rmus="${esc(sym)}" aria-label="移除 ${esc(sym)}">✕</button>`;
       if (!q || q.error) {
@@ -1419,7 +1445,7 @@ HTML = r"""<!DOCTYPE html>
       const col = colorOf(q.chg);
       const chgTxt = q.chg != null ? sign(q.chg) + " " + fmt(Math.abs(q.chg)) + (q.pct != null ? " (" + fmt(Math.abs(q.pct)) + "%)" : "") : "—";
       return `<tr data-code="${esc(key)}" class="${on ? "sel" : ""}">
-        <td><span class="mono code">${esc(sym)}</span><span class="nm2">${esc(q.name && q.name.toUpperCase() !== sym ? q.name : "")}</span></td>
+        <td>${GRIP}<span class="mono code">${esc(sym)}</span><span class="nm2">${esc(q.name && q.name.toUpperCase() !== sym ? q.name : "")}</span></td>
         <td><div class="mono" style="font-weight:600;color:${col}">${fmt(q.price)}</div><div class="mono sm" style="color:${col}">${chgTxt}</div></td>
         <td style="color:var(--muted)">${esc(q.state || "")}</td>
         <td class="mono" style="color:var(--faint)">${esc(q.time || "")}</td>
@@ -1558,13 +1584,41 @@ HTML = r"""<!DOCTYPE html>
     if (mode !== "off") { tickerSig = ""; renderTicker(); }
   }
 
+  // 與小工具相同的排序規則:沒有數值的排最後,相同數值維持原順序
+  function metricOf(tab, c, k) {
+    if (k === "code") return c;
+    if (tab === "us") { const q = usQuotes[c]; return q && !q.error && Number.isFinite(q.pct) ? q.pct : null; }
+    const e = effective(c);
+    if (!e) return null;
+    if (k === "pct") return !e.stale && Number.isFinite(e.pct) ? e.pct : null;
+    const h = holdings[c];
+    if (!h || !(h.shares > 0) || !Number.isFinite(e.price)) return null;
+    if (k === "mv") return e.price * h.shares;
+    if (k === "pl") return h.cost > 0 ? calcPL(c, e.price, h.shares, h.cost).pl : null;
+    return null;
+  }
+  function ordered(list, tab) {
+    const sp = sortSpec[tab];
+    if (!sp || !sp.k) return list.slice();
+    const has = [], miss = [];
+    for (const c of list) {
+      const v = metricOf(tab, c, sp.k);
+      (v === null || (typeof v === "number" && !Number.isFinite(v)) ? miss : has).push([c, v]);
+    }
+    has.sort((a, b) => {
+      const r = typeof a[1] === "string" ? (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0) : a[1] - b[1];
+      return sp.d === -1 ? -r : r;
+    });
+    return has.map(x => x[0]).concat(miss.map(x => x[0]));
+  }
+
   // ── 自選股表格 ──
   function renderTable() {
-    $("wl-thead").innerHTML = wlTab === "us" ? THEAD_US : THEAD_TW;
+    $("wl-thead").innerHTML = theadHtml(wlTab);
     $("wl-count").textContent = watchlist.length;
     $("us-count").textContent = usWatchlist.length;
     if (wlTab === "us") { renderUSTable(); return; }
-    $("stock-tbody").innerHTML = watchlist.map(code => {
+    $("stock-tbody").innerHTML = ordered(watchlist, "tw").map(code => {
       const v = valMap[code], h = holdings[code] || {}, e = effective(code), on = chart.code === code;
       const rm = `<button class="rm" data-rm="${esc(code)}" aria-label="移除 ${esc(code)}">✕</button>`;
       const inp = (field, val, step, ph) => `<input class="hold mono" type="number" min="0" step="${step}"
@@ -1590,7 +1644,7 @@ HTML = r"""<!DOCTYPE html>
         }
       }
       return `<tr data-code="${esc(code)}" class="${on ? "sel" : ""}">
-        <td><span class="mono code">${esc(code)}</span><span class="nm2">${esc(nameOf(code))}</span>
+        <td>${GRIP}<span class="mono code">${esc(code)}</span><span class="nm2">${esc(nameOf(code))}</span>
           ${gone ? '<div class="sm warn">暫無報價:可能已下市、暫停交易或轉換市場中</div>' : ""}</td>
         <td><div class="mono" style="font-weight:600;color:${col}"><span class="${lampCls(e.tag)}">${fmt(e.price)}</span></div>
           <div class="mono sm" style="color:${col}">${e.stale ? "最後報價 " + esc(e.date || "") :
@@ -2137,6 +2191,64 @@ HTML = r"""<!DOCTYPE html>
     e.preventDefault();
   }, { passive: false });
 
+  $("wl-thead").addEventListener("click", e => {
+    const b = e.target.closest("button[data-sort]");
+    if (!b) return;
+    const k = b.dataset.sort, sp = sortSpec[wlTab], first = k === "code" ? 1 : -1;
+    if (sp.k !== k) sortSpec[wlTab] = { k, d: first };
+    else if (sp.d === first) sortSpec[wlTab] = { k, d: -first };
+    else sortSpec[wlTab] = { k: "", d: -1 };
+    save(LS.sort, sortSpec);
+    renderTable();
+  });
+
+  // 拖曳排序:只有左側把手可以拖;放下後改為「自訂順序」並記住
+  let dragCode = null;
+  const tbodyEl = $("stock-tbody");
+  const clearDrop = () => tbodyEl.querySelectorAll(".drop-before,.drop-after,.dragging")
+    .forEach(r => r.classList.remove("drop-before", "drop-after", "dragging"));
+  tbodyEl.addEventListener("dragstart", e => {
+    const g = e.target.closest && e.target.closest(".grip");
+    const tr = g && g.closest("tr[data-code]");
+    if (!tr) { e.preventDefault(); return; }
+    dragCode = tr.dataset.code;
+    e.dataTransfer.effectAllowed = "move";
+    try { e.dataTransfer.setData("text/plain", dragCode); } catch (err) {}
+    tr.classList.add("dragging");
+  });
+  tbodyEl.addEventListener("dragover", e => {
+    if (!dragCode) return;
+    const tr = e.target.closest("tr[data-code]");
+    if (!tr) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+    const r = tr.getBoundingClientRect(), before = e.clientY < r.top + r.height / 2;
+    tbodyEl.querySelectorAll(".drop-before,.drop-after").forEach(x => { if (x !== tr) x.classList.remove("drop-before", "drop-after"); });
+    tr.classList.toggle("drop-before", before);
+    tr.classList.toggle("drop-after", !before);
+  });
+  tbodyEl.addEventListener("drop", e => {
+    const tr = e.target.closest("tr[data-code]");
+    if (!dragCode || !tr) return;
+    e.preventDefault();
+    const before = tr.classList.contains("drop-before"), tab = wlTab;
+    const strip = c => tab === "us" ? c.replace(/^us:/, "") : c;
+    const src = strip(dragCode), dst = strip(tr.dataset.code);
+    clearDrop();
+    dragCode = null;
+    if (src === dst) return;
+    const list = ordered(tab === "us" ? usWatchlist : watchlist, tab).filter(c => c !== src);
+    const at = list.indexOf(dst);
+    if (at < 0) return;
+    list.splice(before ? at : at + 1, 0, src);
+    if (tab === "us") { usWatchlist = list; save(LS.us, usWatchlist); }
+    else { watchlist = list; save(LS.wl, watchlist); }
+    sortSpec[tab] = { k: "", d: -1 };
+    save(LS.sort, sortSpec);
+    renderAll();
+  });
+  tbodyEl.addEventListener("dragend", () => { dragCode = null; clearDrop(); });
+
   $("stock-tbody").addEventListener("click", e => {
     const rmus = e.target.closest("[data-rmus]");
     if (rmus) {
@@ -2536,7 +2648,7 @@ WIDGET_HTML = r"""<!DOCTYPE html>
     timer = setInterval(load, Math.max(0.5, min) * 60000);
   }
   function syncPanel() {
-    const op = Math.round(Math.min(1, Math.max(0.3, num(S[K.opacity] ?? "1") || 1)) * 100);
+    const op = Math.round(Math.min(1, Math.max(0.2, num(S[K.opacity] ?? "1") || 1)) * 100);
     $("op").value = op; $("op-val").textContent = op + "%";
     $("top").checked = (S[K.top] ?? "1") !== "0";
     $("sec-win").hidden = !isWin; $("sec-nowin").hidden = isWin;
@@ -2699,7 +2811,7 @@ class Handler(BaseHTTPRequestHandler):
 
         if parsed.path == "/api/widget":
             try:
-                opacity = min(1.0, max(0.3, float(body.get("opacity", 1))))
+                opacity = min(1.0, max(0.2, float(body.get("opacity", 1))))
             except (TypeError, ValueError):
                 opacity = 1.0
             if IS_WIN:
@@ -3129,7 +3241,7 @@ def _widget_cfg(d):
         opacity = float(st.get("tw-w-opacity", "1"))
     except (TypeError, ValueError):
         opacity = 1.0
-    return min(1.0, max(0.3, opacity)), st.get("tw-w-top", "1") != "0"
+    return min(1.0, max(0.2, opacity)), st.get("tw-w-top", "1") != "0"
 
 
 def apply_widget_style(hwnd, opacity, top):
@@ -3825,7 +3937,7 @@ PALETTE = {
               "muted": (89, 101, 117), "faint": (141, 152, 166), "accent": (47, 93, 138),
               "up": (200, 55, 45), "down": (31, 133, 86), "flat": (107, 119, 133), "white": (255, 255, 255)},
     "dark": {"bg": (28, 33, 40), "bg2": (36, 43, 52), "line": (48, 56, 67), "text": (228, 232, 237),
-             "muted": (154, 165, 177), "faint": (107, 118, 130), "accent": (138, 175, 211),
+             "muted": (160, 171, 183), "faint": (125, 136, 148), "accent": (138, 175, 211),
              "up": (224, 107, 96), "down": (82, 180, 138), "flat": (140, 151, 163), "white": (255, 255, 255)},
 }
 
@@ -3907,6 +4019,7 @@ if IS_WIN:
     WM_TIMER = 0x0113
     WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_MOUSEWHEEL, WM_SIZE = 0x0200, 0x0201, 0x020A, 0x0005
     WM_NCCALCSIZE, WM_GETMINMAXINFO, WM_NCLBUTTONDOWN = 0x0083, 0x0024, 0x00A1
+    WM_NCPAINT, WM_NCACTIVATE, MK_CONTROL = 0x0085, 0x0086, 0x0008
     WS_THICKFRAME, WS_EX_TOOLWINDOW = 0x00040000, 0x00000080
     HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT = 10, 11, 12, 13, 14, 15, 16, 17
 
@@ -3971,7 +4084,19 @@ def _native_cfg(st):
             "refresh": min(60.0, max(0.5, refresh)),
             "view": view if view in ("auto", "tw", "night", "us") else "auto",
             "ticker": st.get("tw-w-ticker", "1") != "0",
-            "chart": "window" if st.get("tw-w-chart") == "window" else "inline"}
+            "chart": "window" if st.get("tw-w-chart") == "window" else "inline",
+            "rcol": "pl" if st.get("tw-w-rcol") == "pl" else "pct"}
+
+
+def _sort_rows(rows, metrics, spec):
+    """與網頁版相同的排序規則:沒有數值的項目一律排在最後;相同數值維持原本順序。"""
+    if not isinstance(spec, dict) or spec.get("k") not in ("code", "pct", "mv", "pl"):
+        return rows
+    k, desc = spec["k"], spec.get("d") == -1
+    has = [r for r in rows if (metrics.get(r[0]) or {}).get(k) is not None]
+    miss = [r for r in rows if (metrics.get(r[0]) or {}).get(k) is None]
+    has.sort(key=lambda r: metrics[r[0]][k], reverse=desc)
+    return has + miss
 
 
 def _build_snapshot():
@@ -4065,6 +4190,9 @@ def _build_snapshot():
         except Exception as e:
             log(f"小工具:台指期報價取得失敗:{e}")
     us_wl = [x for x in jload("tw-us-watchlist", ["TSM", "NVDA", "AAPL"]) if isinstance(x, str) and US_SYMBOL_RE.match(x)]
+    sort_spec = jload("tw-wl-sort", {})
+    if not isinstance(sort_spec, dict):
+        sort_spec = {}
     if view == "us" or cfg["ticker"]:
         usq = {q["symbol"]: q for q in get_us_quotes([x for x, _ in US_INDICES] + [x for x, _ in US_COMMODITIES] + us_wl)}
     elif view == "night":
@@ -4101,25 +4229,32 @@ def _build_snapshot():
 
     rows, pf = [], None
     if view == "us":
+        us_metrics = {}
         for x in us_wl:
             q = usq.get(x)
             if not q or q.get("error"):
-                rows.append((x, "", "—", "—", "faint", "us:" + x, ""))
+                rows.append((x, "", "—", "—", "faint", "us:" + x, "", "—", "faint"))
+                us_metrics[x] = {"code": x, "pct": None}
                 continue
             c, p = q.get("chg"), q.get("pct")
             nm = q.get("name") or ""
-            rows.append((x, nm if nm.upper() != x else "", _fmt(q["price"]),
-                         f"{_sign(c)} {_fmt(abs(p))}%" if p is not None else "—", _ckey(c), "us:" + x, ""))
+            ptxt = f"{_sign(c)} {_fmt(abs(p))}%" if p is not None else "—"
+            rows.append((x, nm if nm.upper() != x else "", _fmt(q["price"]), ptxt, _ckey(c), "us:" + x, "", ptxt, _ckey(c)))
+            us_metrics[x] = {"code": x, "pct": p}
+        rows = _sort_rows(rows, us_metrics, sort_spec.get("us"))
         gs = usq.get("^GSPC") or {}
         status, ok = gs.get("state") or "無資料", not gs.get("error") and bool(gs)
         empty = not us_wl
     else:
         cost = pl = 0.0
         n = 0
-        rows = []
+        rows, metrics = [], {}
         for code in wl:
             q = quote(code)
             h = holdings.get(code) if isinstance(holdings, dict) else None
+            pl_i = mv_i = None
+            if q and isinstance(h, dict) and (h.get("shares") or 0) > 0:
+                mv_i = q["price"] * float(h["shares"])
             if q and isinstance(h, dict) and (h.get("shares") or 0) > 0 and (h.get("cost") or 0) > 0:
                 shares, avg, price = float(h["shares"]), float(h["cost"]), q["price"]
                 basis = avg * shares
@@ -4128,21 +4263,26 @@ def _build_snapshot():
                     buy = 0 if fee.get("inclFee") else max(basis * 0.001425 * disc, 20)
                     sell = max(price * shares * 0.001425 * disc, 20)
                     tax = price * shares * (0.001 if code.startswith("00") else 0.003)
-                    pl += (price - avg) * shares - buy - sell - tax
+                    pl_i = (price - avg) * shares - buy - sell - tax
                     cost += basis + buy
                 else:
-                    pl += (price - avg) * shares
+                    pl_i = (price - avg) * shares
                     cost += basis
+                pl += pl_i
                 n += 1
+            metrics[code] = {"code": code, "pct": q.get("pct") if q and not q.get("stale") else None, "mv": mv_i, "pl": pl_i}
+            pl_txt = (("+" if pl_i > 0 else "") + f"{pl_i:,.0f}") if pl_i is not None else "—"
+            pl_ck = _ckey(pl_i) if pl_i is not None else "faint"
             if not q:
-                rows.append((code, name_of(code), "—", "—", "faint", code, ""))
+                rows.append((code, name_of(code), "—", "—", "faint", code, "", pl_txt, pl_ck))
             elif q.get("stale"):
-                rows.append((code, name_of(code), _fmt(q["price"]), "暫無報價", "faint", code, ""))
+                rows.append((code, name_of(code), _fmt(q["price"]), "暫無報價", "faint", code, "", pl_txt, pl_ck))
             else:
                 pct, tag = q.get("pct"), q.get("tag") or ""
                 rows.append((code, name_of(code) + (" 尚未成交" if tag == "尚未成交" else ""), _fmt(q["price"]),
                              f"{_sign(q['chg'])} {_fmt(abs(pct))}%" if pct is not None else "—",
-                             _ckey(q["chg"]) if q.get("chg") is not None else "faint", code, tag))
+                             _ckey(q["chg"]) if q.get("chg") is not None else "faint", code, tag, pl_txt, pl_ck))
+        rows = _sort_rows(rows, metrics, sort_spec.get("tw"))
         pf = None
         if n:
             ret = pl / cost * 100 if cost else None
@@ -4347,6 +4487,8 @@ def _target_size(snap):
         w, h = int(round(W_LOGICAL * sc)), int(round(_layout_height(snap) * sc))
     if _chart_inline_open():
         h += int(round(CHART_H * sc))
+    if _native.get("opa_panel"):
+        h += int(round(OPA_H * sc))
     return w, h
 
 
@@ -4437,6 +4579,55 @@ def _draw_chart(p, x, y, w, h, chart, f):
     return close
 
 
+OPA_H, OPA_MIN = 36, 0.2
+
+
+def _draw_opacity(p, y, W, h, opacity, f):
+    """透明度滑桿:拖曳時即時變化,放開後儲存。"""
+    S = p.S
+    p.fill(0, y, W, h, "bg2")
+    p.fill(0, y, W, 1, "line")
+    p.text("透明度", S(10), y, S(48), h, "muted", f["small"])
+    x0, x1 = S(60), W - S(112)
+    cy = y + h // 2
+    frac = (min(1.0, max(OPA_MIN, opacity)) - OPA_MIN) / (1 - OPA_MIN)
+    kx = int(x0 + (x1 - x0) * frac)
+    p.fill(x0, cy - S(2), x1 - x0, S(4), "line")
+    p.fill(x0, cy - S(2), kx - x0, S(4), "accent")
+    p.fill(kx - S(5), cy - S(9), S(10), S(18), "accent")
+    p.text(f"{round(opacity * 100)}%", x1 + S(8), y, S(46), h, "text", f["num"])
+    done = (W - S(54), y + S(6), W - S(8), y + h - S(6))
+    p.fill(done[0], done[1], done[2] - done[0], done[3] - done[1], "accent")
+    p.text("完成", done[0], y, done[2] - done[0], h, "bg", f["small"], 0x1)      # 深色模式的按鈕底色較亮,字用背景色
+    _native["opa_track"] = (x0, y, x1, y + h)
+    _native["opa_done"] = done
+
+
+def _opacity_at(x):
+    x0, _, x1, _ = _native["opa_track"]
+    frac = min(1.0, max(0.0, (x - x0) / max(1, x1 - x0)))
+    return round(OPA_MIN + (1 - OPA_MIN) * frac, 2)
+
+
+def _set_opacity_live(hwnd, v, save=False):
+    v = round(min(1.0, max(OPA_MIN, v)), 2)
+    if _native.get("snap"):
+        _native["snap"]["cfg"]["opacity"] = v
+    _native["opa_live"] = v
+    for h in (hwnd, _native.get("chart_hwnd")):
+        if h:
+            _u32.SetLayeredWindowAttributes(h, 0, int(round(255 * v)), LWA_ALPHA)
+    _u32.InvalidateRect(hwnd, None, False)
+    if save:
+        update_data(lambda d: d["state"].update({"tw-w-opacity": str(v)}))
+
+
+def _toggle_opacity_panel(hwnd, on):
+    _native["opa_panel"] = on
+    _resize_to_content(hwnd, _native.get("snap"))
+    _u32.InvalidateRect(hwnd, None, False)
+
+
 def _paint(hwnd):
     ps = PAINTSTRUCT()
     hdc = _u32.BeginPaint(hwnd, ctypes.byref(ps))
@@ -4488,6 +4679,7 @@ def _paint(hwnd):
             y += th
             fill(0, y - 1, W, 1, "line")
         chart_h = S(CHART_H) if _chart_inline_open() else 0
+        opa_h = S(OPA_H) if _native.get("opa_panel") else 0
         if not snap:
             text("載入中…", 0, y, W, S(IDX_H), "faint", f["ui"], 0x1)
         else:
@@ -4518,7 +4710,7 @@ def _paint(hwnd):
                 y += S(PF_H)
                 fill(0, y - 1, W, 1, "line")
             # 自選股清單:超出可視範圍時可用滾輪捲動
-            top, bottom = y, H - chart_h
+            top, bottom = y, H - chart_h - opa_h
             rows = snap["rows"]
             content = (len(rows) if rows else 1) * S(ROW_H)
             max_scroll = max(0, content - (bottom - top))
@@ -4527,20 +4719,25 @@ def _paint(hwnd):
             ry = top - _native["scroll"]
             if snap["empty"]:
                 text("尚無自選股,請在網頁版加入", 0, ry, W, S(ROW_H), "faint", f["ui"], 0x1)
+            plmode = cfg.get("rcol") == "pl"
+            rw = S(84) if plmode else S(64)                # 右欄:漲跌幅或持股損益
+            rx = W - S(10) - rw
+            px = rx - S(2) - S(84)
             for code, name, price, pct, ck, *rest in rows:
                 key = rest[0] if rest else ""
                 tag = rest[1] if len(rest) > 1 else ""
+                rtxt, rck = (rest[2], rest[3]) if plmode and len(rest) > 3 else (pct, ck)
                 if ry + S(ROW_H) > top and ry < bottom:
                     if key and key == sel:
                         fill(0, ry, S(3), S(ROW_H), "accent")
                     text(code, S(10), ry, S(56), S(ROW_H), "accent", f["num"])
-                    text(name, S(66), ry, W - S(66) - S(160), S(ROW_H), "text", f["ui"])
+                    text(name, S(66), ry, px - S(66), S(ROW_H), "text", f["ui"])
                     if tag in ("漲停", "跌停"):            # 亮燈:漲停紅底白字、跌停綠底白字
-                        fill(W - S(160) + S(4), ry + S(3), S(84), S(ROW_H) - S(6), "up" if tag == "漲停" else "down")
-                        text(price, W - S(160), ry, S(84) - S(2), S(ROW_H), "white", f["num"], DT_RIGHT)
+                        fill(px + S(4), ry + S(3), S(84), S(ROW_H) - S(6), "up" if tag == "漲停" else "down")
+                        text(price, px, ry, S(84) - S(2), S(ROW_H), "white", f["num"], DT_RIGHT)
                     else:
-                        text(price, W - S(160), ry, S(84), S(ROW_H), ck, f["num"], DT_RIGHT)
-                    text(pct, W - S(74), ry, S(64), S(ROW_H), ck, f["nums"], DT_RIGHT)
+                        text(price, px, ry, S(84), S(ROW_H), ck, f["num"], DT_RIGHT)
+                    text(rtxt, rx, ry, rw, S(ROW_H), rck, f["nums"], DT_RIGHT)
                     fill(S(10), ry + S(ROW_H) - 1, W - S(20), 1, "bg2")
                     if key:
                         hits.append((0, max(ry, top), W, min(ry + S(ROW_H), bottom), key, f"{code} {name}".strip()))
@@ -4553,7 +4750,10 @@ def _paint(hwnd):
                 fill(W - S(4), pos, S(3), bar, "faint")
         _native["close_inline"] = None
         if chart_h:
-            _native["close_inline"] = _draw_chart(p, 0, H - chart_h, W, chart_h, _native["chart"], f)
+            _native["close_inline"] = _draw_chart(p, 0, H - opa_h - chart_h, W, chart_h, _native["chart"], f)
+        _native["opa_track"] = _native["opa_done"] = None
+        if opa_h:
+            _draw_opacity(p, H - opa_h, W, opa_h, cfg["opacity"], f)
         _native["hits"] = hits
         _g32.BitBlt(hdc, 0, 0, W, H, mem, 0, 0, SRCCOPY)
         _g32.SelectObject(mem, old_bmp)
@@ -4653,6 +4853,10 @@ def _chart_wndproc(hwnd, msg, wp, lp):
             return 1
         if msg == WM_NCCALCSIZE and wp:
             return 0                                    # 不要系統邊框,整個視窗都是內容
+        if msg == WM_NCACTIVATE:
+            return 1
+        if msg == WM_NCPAINT:
+            return 0
         if msg == WM_NCHITTEST:
             pt = wintypes.POINT(*_xy(lp))
             _u32.ScreenToClient(hwnd, ctypes.byref(pt))
@@ -4729,12 +4933,8 @@ def _build_menu(cfg):
         cmds[1000] = ("update", None)
         _u32.AppendMenuW(root, MF_STRING, 1000, f"有新版本 v{info['version']}:立即更新")
         _u32.AppendMenuW(root, MF_SEPARATOR, 0, None)
-    sub_op = _u32.CreatePopupMenu()
-    for i, pct in enumerate(MENU_OPACITY):
-        cmds[100 + i] = ("opacity", pct / 100)
-        flag = MF_CHECKED if abs(cfg["opacity"] - pct / 100) < 0.026 else 0
-        _u32.AppendMenuW(sub_op, MF_STRING | flag, 100 + i, f"{pct}%" + ("(不透明)" if pct == 100 else ""))
-    _u32.AppendMenuW(root, MF_POPUP, sub_op, "透明度")
+    cmds[100] = ("opa_panel", None)
+    _u32.AppendMenuW(root, MF_STRING, 100, f"調整透明度…(目前 {round(cfg['opacity'] * 100)}%)")
     cmds[200] = ("top", not cfg["top"])
     _u32.AppendMenuW(root, MF_STRING | (MF_CHECKED if cfg["top"] else 0), 200, "永遠置頂")
     sub_th = _u32.CreatePopupMenu()
@@ -4762,6 +4962,11 @@ def _build_menu(cfg):
         cmds[1100 + i] = ("chart", k)
         _u32.AppendMenuW(sub_ch, MF_STRING | (MF_CHECKED if cfg.get("chart", "inline") == k else 0), 1100 + i, label)
     _u32.AppendMenuW(root, MF_POPUP, sub_ch, "點擊後的走勢圖")
+    sub_rc = _u32.CreatePopupMenu()
+    for i, (k, label) in enumerate((("pct", "漲跌幅"), ("pl", "持股損益"))):
+        cmds[1300 + i] = ("rcol", k)
+        _u32.AppendMenuW(sub_rc, MF_STRING | (MF_CHECKED if cfg.get("rcol", "pct") == k else 0), 1300 + i, label)
+    _u32.AppendMenuW(root, MF_POPUP, sub_rc, "清單右欄顯示")
     cmds[1200] = ("reset_size", None)
     _u32.AppendMenuW(root, MF_STRING, 1200, "恢復預設大小")
     _u32.AppendMenuW(root, MF_SEPARATOR, 0, None)
@@ -4776,7 +4981,10 @@ def _build_menu(cfg):
 
 def _do_command(hwnd, action, value):
     keys = {"opacity": "tw-w-opacity", "top": "tw-w-top", "theme": "tw-w-theme", "refresh": "tw-w-refresh",
-            "view": "tw-w-view", "ticker": "tw-w-ticker", "chart": "tw-w-chart"}
+            "view": "tw-w-view", "ticker": "tw-w-ticker", "chart": "tw-w-chart", "rcol": "tw-w-rcol"}
+    if action == "opa_panel":
+        _toggle_opacity_panel(hwnd, not _native.get("opa_panel"))
+        return
     if action in keys:
         sval = ("1" if value else "0") if action in ("top", "ticker") else str(value)
         if action == "chart" and _native.get("chart"):
@@ -4825,6 +5033,10 @@ def _wndproc(hwnd, msg, wp, lp):
             return 1
         if msg == WM_NCCALCSIZE and wp:
             return 0                                    # 不要系統邊框,保留可調整大小的能力
+        if msg == WM_NCACTIVATE:                        # 取得/失去焦點時,不讓 Windows 重畫系統外框(反白的邊框)
+            return 1
+        if msg == WM_NCPAINT:
+            return 0
         if msg == WM_NCHITTEST:
             pt = wintypes.POINT(*_xy(lp))
             _u32.ScreenToClient(hwnd, ctypes.byref(pt))
@@ -4837,10 +5049,20 @@ def _wndproc(hwnd, msg, wp, lp):
             band = HEAD_H + (TICK_H if _ticker_on(_native.get("snap")) else 0)
             return HTCAPTION if pt.y < band * sc else HTCLIENT   # 標題列與跑馬燈可拖曳;其他區域可點選
         if msg == WM_LBUTTONDOWN:
-            _native["down"] = _xy(lp)
+            x, y = _xy(lp)
+            tr = _native.get("opa_track")
+            if tr and tr[1] <= y < tr[3] and tr[0] - 12 <= x <= tr[2] + 12:
+                _native["opa_drag"] = True
+                _u32.SetCapture(hwnd)
+                _set_opacity_live(hwnd, _opacity_at(x))
+                return 0
+            _native["down"] = (x, y)
             _u32.SetCapture(hwnd)
             return 0
         if msg == WM_MOUSEMOVE:
+            if _native.get("opa_drag"):
+                _set_opacity_live(hwnd, _opacity_at(_xy(lp)[0]))
+                return 0
             d = _native.get("down")
             if d:
                 x, y = _xy(lp)
@@ -4850,10 +5072,17 @@ def _wndproc(hwnd, msg, wp, lp):
                     _u32.SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0)
             return 0
         if msg == WM_LBUTTONUP:
+            if _native.get("opa_drag"):
+                _native["opa_drag"] = False
+                _u32.ReleaseCapture()
+                _set_opacity_live(hwnd, _opacity_at(_xy(lp)[0]), save=True)
+                return 0
             down, _native["down"] = _native.get("down"), None
             _u32.ReleaseCapture()
             x, y = _xy(lp)
-            if _gear_hit(hwnd, x, y):
+            if _in_rect(_native.get("opa_done"), x, y):
+                _toggle_opacity_panel(hwnd, False)
+            elif _gear_hit(hwnd, x, y):
                 pt = wintypes.POINT(x, y)
                 _u32.ClientToScreen(hwnd, ctypes.byref(pt))
                 _show_menu(hwnd, pt.x, pt.y)
@@ -4864,6 +5093,11 @@ def _wndproc(hwnd, msg, wp, lp):
                     if l <= x < r and t <= y < b:
                         _toggle_chart(hwnd, key, label)
                         break
+            return 0
+        if msg == WM_MOUSEWHEEL and (wp & MK_CONTROL):   # Ctrl + 滾輪:每格調整 5% 透明度
+            delta = ctypes.c_short((wp >> 16) & 0xFFFF).value
+            cur = _cfg_now()["opacity"]
+            _set_opacity_live(hwnd, round(cur + (0.05 if delta > 0 else -0.05), 2), save=True)
             return 0
         if msg == WM_MOUSEWHEEL:
             delta = ctypes.c_short((wp >> 16) & 0xFFFF).value
@@ -4972,7 +5206,8 @@ def _native_main():
         _register_class("TwDashboardChart", _CHART_WNDPROC_REF)
         d = load_data()
         cfg = _native_cfg(d.get("state", {}))
-        _native.update(chart=None, chart_hwnd=None, scroll=0, hits=[], down=None, close_inline=None, close_win=None)
+        _native.update(chart=None, chart_hwnd=None, scroll=0, hits=[], down=None, close_inline=None, close_win=None,
+                       opa_panel=False, opa_drag=False, opa_track=None, opa_done=None)
         w, h = _target_size(None)
         rect = d.get("widget_rect")
         if isinstance(rect, list) and len(rect) == 4 and _rect_on_screen([rect[0], rect[1], w, h]):

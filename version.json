@@ -1,7 +1,7 @@
 {
-  "version": 30,
+  "version": 31,
   "file": "tw_dashboard.py",
-  "sha256": "918ed1dfaec40b320f35cdbaf7ffb81110cb7f63c0ef5143f17b5e168c23213c",
-  "notes": "內建更新來源,同事安裝後不需設定即可自動收到更新",
-  "date": "2026-11-24"
+  "sha256": "00bdc86a687c0551f01e8e221cabe8b333523d363955bbd96cd14cef8e552cd2",
+  "notes": "修正小工具邊框反白;透明度改為滑桿(Ctrl+滾輪也可調整);自選股可排序與拖曳排序;小工具可顯示個股損益",
+  "date": "2026-12-04"
 }
