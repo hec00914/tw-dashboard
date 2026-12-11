@@ -35,7 +35,7 @@ from datetime import datetime, timedelta, timezone
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 PORT = 8765
-APP_VERSION = 31                 # 自動更新用的版本號(整數)
+APP_VERSION = 33                 # 自動更新用的版本號(整數)
 CACHE_SECONDS = 540      # 日資料快取
 RT_CACHE_SECONDS = 15    # 即時報價快取
 TW_TZ = timezone(timedelta(hours=8))
@@ -992,6 +992,33 @@ HTML = r"""<!DOCTYPE html>
     .wl-panel .add .inp { width:150px; }
   }
   .wl-foot { border-top:1px solid var(--line); flex:none; }
+  /* 均價計算 */
+  .avg { padding:10px 14px 14px; overflow:auto; }
+  .avg[hidden] { display:none; }
+  .avg-top { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; margin-bottom:10px; font-size:13px; color:var(--muted); }
+  .avg-top label { display:flex; align-items:center; gap:6px; }
+  .avg-top select { max-width:220px; }
+  .avg-tbl { width:100%; border-collapse:collapse; font-size:14px; min-width:0; }
+  .avg-tbl th { text-align:center; padding:6px 4px; }
+  .avg-tbl td { padding:4px; text-align:center; border-bottom:1px solid var(--surface-2); white-space:nowrap; }
+  .avg-tbl td.no { color:var(--muted); width:28px; text-align:right; }
+  .avg-tbl td.op { color:var(--faint); width:18px; }
+  .avg-tbl td.sub { text-align:right; min-width:110px; }
+  .avg-tbl input { width:100%; min-width:80px; text-align:right; background:var(--surface-2); border:1px solid var(--line);
+    border-radius:6px; padding:6px 8px; font-size:14px; }
+  .avg-tbl tfoot td { border-top:1px solid var(--line); border-bottom:none; color:var(--muted); padding-top:8px; }
+  .avg-tbl tfoot td.tot { text-align:right; padding-right:10px; font-weight:600; color:var(--text); }
+  .avg-act { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:10px 0 4px; }
+  .avg-act .gap { flex:1; }
+  .avg-act select { max-width:220px; }
+  .avg-res { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:10px; margin-top:12px; }
+  .avg-res > div { background:var(--surface-2); border:1px solid var(--line); border-radius:8px; padding:8px 12px; min-width:0; }
+  .avg-res .lbl { font-size:12.5px; color:var(--muted); }
+  .avg-res .big { font-size:22px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .avg-res .sub2 { font-size:12px; color:var(--faint); margin-top:2px; }
+  .avg-cmp { margin-top:10px; font-size:13.5px; color:var(--muted); display:flex; flex-wrap:wrap; gap:6px 16px; align-items:center; }
+  .avg-cmp b { font-weight:600; }
+  .avg-msg { font-size:12.5px; color:var(--accent); min-height:18px; margin-top:6px; }
   details.settings { padding:7px 14px; font-size:13px; color:var(--muted); }
   details.settings + details.settings { border-top:1px solid var(--surface-2); }
   details.settings summary { cursor:pointer; font-weight:600; color:var(--text); }
@@ -1022,7 +1049,7 @@ HTML = r"""<!DOCTYPE html>
     .chart-panel { flex:1; min-height:0; display:flex; flex-direction:column; }
     #chart-area { flex:1; min-height:160px; height:auto; }
     .wl-panel { display:flex; flex-direction:column; }
-    .tbl-wrap { flex:1; min-height:0; overflow:auto; }
+    .tbl-wrap, .avg { flex:1; min-height:0; overflow:auto; }
     table { min-width:0; }
     thead th { position:sticky; top:0; z-index:1; }
   }
@@ -1110,6 +1137,7 @@ HTML = r"""<!DOCTYPE html>
         <div class="seg" id="wl-tabs" role="tablist" aria-label="自選股市場">
           <button data-t="tw" class="on">台股自選 <span id="wl-count" class="mono"></span></button>
           <button data-t="us">美股自選 <span id="us-count" class="mono"></span></button>
+          <button data-t="avg">均價計算</button>
         </div>
         <div class="add">
           <span id="add-error"></span>
@@ -1126,6 +1154,35 @@ HTML = r"""<!DOCTYPE html>
           <thead id="wl-thead"></thead>
           <tbody id="stock-tbody"></tbody>
         </table>
+      </div>
+      <div class="avg" id="avg" hidden>
+        <div class="avg-top">
+          <label>標的 <select id="avg-code" aria-label="計算的股票"></select></label>
+          <button class="btn" id="avg-load" title="把這檔目前的持有股數與均價填入第一列">帶入目前持股</button>
+          <span>數量單位</span>
+          <div class="seg" id="avg-unit" role="group" aria-label="數量單位"><button data-u="share">股</button><button data-u="lot">張</button></div>
+        </div>
+        <table class="avg-tbl">
+          <thead><tr><th></th><th>價格(元)</th><th></th><th id="avg-qh">數量(股)</th><th></th><th>小計(元)</th><th></th></tr></thead>
+          <tbody id="avg-rows"></tbody>
+          <tfoot><tr><td></td><td class="tot mono" id="avg-t-avg">—</td><td class="op">×</td><td class="tot mono" id="avg-t-qty">—</td>
+            <td class="op">=</td><td class="tot mono" id="avg-t-amt">—</td><td></td></tr></tfoot>
+        </table>
+        <div class="avg-act">
+          <button class="btn" id="avg-add">+ 新增一列</button>
+          <button class="btn" id="avg-clear" title="清空所有價格與數量">清除</button>
+          <span class="gap"></span>
+          <select id="avg-saved" aria-label="已儲存的紀錄"></select>
+          <button class="btn" id="avg-save">儲存</button>
+          <button class="btn" id="avg-del" title="刪除目前選取的紀錄">刪除</button>
+        </div>
+        <div class="avg-res">
+          <div><div class="lbl">平均價格</div><div class="big mono" id="avg-r-avg">—</div><div class="sub2" id="avg-r-fee"></div></div>
+          <div><div class="lbl">總量</div><div class="big mono" id="avg-r-qty">—</div><div class="sub2" id="avg-r-lot"></div></div>
+          <div><div class="lbl">總金額</div><div class="big mono" id="avg-r-amt">—</div><div class="sub2" id="avg-r-fee2"></div></div>
+        </div>
+        <div class="avg-cmp" id="avg-cmp"></div>
+        <div class="avg-msg" id="avg-msg" role="status"></div>
       </div>
       <div class="wl-foot">
         <details class="settings">
@@ -1170,7 +1227,7 @@ HTML = r"""<!DOCTYPE html>
 (() => {
   const DEFAULT_WATCHLIST = ["2330","2317","2454","1503","1513","1519"];
   const LS = { wl:"tw-watchlist", hold:"tw-holdings", auto:"tw-refresh-min", fee:"tw-feecfg", theme:"tw-theme", last:"tw-lastknown",
-               us:"tw-us-watchlist", tab:"tw-wl-tab", ticker:"tw-ticker", sort:"tw-wl-sort" };
+               us:"tw-us-watchlist", tab:"tw-wl-tab", ticker:"tw-ticker", sort:"tw-wl-sort", avg:"tw-avgcalc" };
 
   let watchlist = DEFAULT_WATCHLIST.slice(), holdings = {};
   let feeCfg = { disc:0.6, inclFee:false, net:true };
@@ -1188,6 +1245,7 @@ HTML = r"""<!DOCTYPE html>
 
   let stockMap = null, valMap = {}, taiexDaily = null, rtMap = {}, rtLive = false;
   let busy = false, autoTimer = null;
+  let avg = { rows: [], unit: "share", code: "", saved: [] };   // 均價計算的內容(與程式資料檔同步)
   let usWatchlist = ["TSM", "NVDA", "AAPL"], wlTab = "tw", usQuotes = {}, txf = null, after = null;
   const US_IDX_LIST = [["^GSPC", "S&P 500"], ["^IXIC", "那斯達克"], ["^SOX", "費城半導體"], ["^DJI", "道瓊"]];
   const CMD_LIST = [["GC=F", "黃金"], ["CL=F", "西德州原油"], ["BZ=F", "布蘭特原油"], ["TWD=X", "美元/台幣"]];
@@ -1228,7 +1286,7 @@ HTML = r"""<!DOCTYPE html>
     try { localStorage.setItem(k, typeof v === "string" ? v : JSON.stringify(v)); } catch (e) {}
     if (SYNC_KEYS.includes(k)) pushState();
   };
-  const SYNC_KEYS = [LS.wl, LS.hold, LS.fee, LS.last, LS.theme, LS.auto, LS.us, LS.tab, LS.ticker, LS.sort];
+  const SYNC_KEYS = [LS.wl, LS.hold, LS.fee, LS.last, LS.theme, LS.auto, LS.us, LS.tab, LS.ticker, LS.sort, LS.avg];
   const postJSON = (path, body) => fetch(path, { method: "POST", headers: { "X-TW": "1", "Content-Type": "application/json" },
                                                  body: JSON.stringify(body || {}) });
   let pushTimer = null;
@@ -1263,7 +1321,9 @@ HTML = r"""<!DOCTYPE html>
       const so = JSON.parse(localStorage.getItem(LS.sort) || "null");
       if (so && typeof so === "object") for (const t of ["tw", "us"]) if (so[t] && typeof so[t] === "object") sortSpec[t] = { k: so[t].k || "", d: so[t].d === 1 ? 1 : -1 };
       const tb = localStorage.getItem(LS.tab);
-      if (tb === "tw" || tb === "us") wlTab = tb;
+      if (tb === "tw" || tb === "us" || tb === "avg") wlTab = tb;
+      const av = JSON.parse(localStorage.getItem(LS.avg) || "null");
+      if (av && typeof av === "object") avg = Object.assign(avg, av);
     } catch (e) {}
   }
   async function syncFromServer() {
@@ -1432,6 +1492,11 @@ HTML = r"""<!DOCTYPE html>
   }
   function applyTab() {
     [...$("wl-tabs").children].forEach(b => b.classList.toggle("on", b.dataset.t === wlTab));
+    const isAvg = wlTab === "avg";
+    document.querySelector(".wl-panel .add").hidden = isAvg;
+    document.querySelector(".wl-panel .tbl-wrap").hidden = isAvg;
+    $("avg").hidden = !isAvg;
+    if (isAvg) buildAvg();
     $("code-input").placeholder = wlTab === "us" ? "美股代號,如 NVDA、TSM" : "代號或名稱,如 台積電";
   }
   function renderUSTable() {
@@ -1612,11 +1677,100 @@ HTML = r"""<!DOCTYPE html>
     return has.map(x => x[0]).concat(miss.map(x => x[0]));
   }
 
+  // ── 均價計算 ──
+  // 每列:價格 × 數量 = 小計;平均價 = 總金額 ÷ 總量。數量可用「股」或「張」輸入,寫回持股時一律換算成股。
+  const AVG_MIN_ROWS = 4;
+  const avgMul = () => avg.unit === "lot" ? 1000 : 1;
+  function saveAvg() { save(LS.avg, avg); }
+  function avgRowsData() {
+    return [...$("avg-rows").querySelectorAll("tr")].map(tr => ({
+      p: tr.querySelector("[data-f=p]").value.trim(), q: tr.querySelector("[data-f=q]").value.trim() }));
+  }
+  function avgStockOptions() {
+    const sel = $("avg-code"), cur = avg.code || "";
+    const opts = ['<option value="">不指定</option>'].concat(watchlist.map(c =>
+      `<option value="${esc(c)}">${esc(c)} ${esc(nameOf(c))}${holdings[c] && holdings[c].shares > 0 ? "(持有)" : ""}</option>`));
+    if (cur && !watchlist.includes(cur)) opts.push(`<option value="${esc(cur)}">${esc(cur)}</option>`);
+    const html = opts.join("");
+    if (sel.dataset.sig !== html) { sel.innerHTML = html; sel.dataset.sig = html; }
+    sel.value = cur;
+  }
+  function avgSavedOptions(selName) {
+    $("avg-saved").innerHTML = '<option value="">已儲存的紀錄…</option>' + avg.saved.map((r, i) =>
+      `<option value="${i}">${esc(r.name)}</option>`).join("");
+    const i = avg.saved.findIndex(r => r.name === selName);
+    $("avg-saved").value = i >= 0 ? String(i) : "";
+  }
+  function buildAvg() {
+    const rows = (avg.rows || []).slice();
+    while (rows.length < AVG_MIN_ROWS) rows.push({ p: "", q: "" });
+    $("avg-rows").innerHTML = rows.map((r, i) => `<tr>
+      <td class="no">${i + 1}.</td>
+      <td><input class="mono" data-f="p" inputmode="decimal" placeholder="價格" value="${esc(r.p)}" aria-label="第 ${i + 1} 筆價格"></td>
+      <td class="op">×</td>
+      <td><input class="mono" data-f="q" inputmode="decimal" placeholder="數量" value="${esc(r.q)}" aria-label="第 ${i + 1} 筆數量"></td>
+      <td class="op">=</td>
+      <td class="sub mono"></td>
+      <td><button class="rm" data-avgrm="${i}" aria-label="刪除第 ${i + 1} 列">✕</button></td></tr>`).join("");
+    [...$("avg-unit").children].forEach(b => b.classList.toggle("on", b.dataset.u === avg.unit));
+    $("avg-qh").textContent = avg.unit === "lot" ? "數量(張)" : "數量(股)";
+    avgStockOptions();
+    avgSavedOptions();
+    updateAvg();
+  }
+  function avgCalc() {
+    const mul = avgMul(), disc = num(feeCfg.disc) > 0 ? num(feeCfg.disc) : 0.6;
+    let amt = 0, qty = 0, fee = 0, n = 0;
+    const subs = avgRowsData().map(r => {
+      const p = num(r.p), q = num(r.q);
+      if (!(p > 0) || !(q > 0)) return null;
+      const sub = p * q * mul;
+      amt += sub; qty += q * mul; n++;
+      fee += Math.max(sub * 0.001425 * disc, 20);
+      return sub;
+    });
+    return { amt, qty, fee, n, subs, avgP: qty > 0 ? amt / qty : NaN };
+  }
+  function updateAvg() {
+    if ($("avg").hidden) return;
+    avgStockOptions();
+    const c = avgCalc(), rows = $("avg-rows").querySelectorAll("tr");
+    c.subs.forEach((v, i) => { rows[i].querySelector(".sub").textContent = v === null ? "" : fmt0(v); });
+    const shown = q => avg.unit === "lot" ? fmt(q / 1000, 3).replace(/\.?0+$/, "") : fmt0(q);
+    $("avg-t-avg").textContent = c.n ? fmt(c.avgP) : "—";
+    $("avg-t-qty").textContent = c.n ? shown(c.qty) : "—";
+    $("avg-t-amt").textContent = c.n ? fmt0(c.amt) : "—";
+    $("avg-r-avg").textContent = c.n ? fmt(c.avgP) : "—";
+    $("avg-r-qty").textContent = c.n ? fmt0(c.qty) + " 股" : "—";
+    $("avg-r-lot").textContent = c.n ? "= " + fmt(c.qty / 1000, 3).replace(/\.?0+$/, "") + " 張" : "";
+    $("avg-r-amt").textContent = c.n ? fmt0(c.amt) + " 元" : "—";
+    $("avg-r-fee").textContent = c.n ? "含買進手續費:" + fmt((c.amt + c.fee) / c.qty) : "";
+    $("avg-r-fee2").textContent = c.n ? `手續費約 ${fmt0(c.fee)} 元(${num(feeCfg.disc) || 0.6} 折,每筆最低 20 元)` : "";
+    // 有指定標的:和現價比較
+    let cmp = "";
+    const code = avg.code, e = code ? effective(code) : null;
+    $("avg-r-avg").style.color = "";
+    if (code && c.n) {
+      if (e && Number.isFinite(e.price)) {
+        const diff = e.price - c.avgP, pct = diff / c.avgP * 100, pl = calcPL(code, e.price, c.qty, c.avgP);
+        $("avg-r-avg").style.color = colorOf(diff);
+        cmp = `<span>${esc(code)} ${esc(nameOf(code))} 現價 <b class="mono">${fmt(e.price)}</b></span>
+          <span>與均價相差 <b class="mono" style="color:${colorOf(diff)}">${(diff > 0 ? "+" : "") + fmt(diff)}(${(pct > 0 ? "+" : "") + fmt(pct)}%)</b></span>
+          <span>${feeCfg.net ? "扣除交易成本後" : ""}損益 <b class="mono" style="color:${colorOf(pl.pl)}">${(pl.pl > 0 ? "+" : "") + fmt0(pl.pl)}</b></span>`;
+      } else cmp = `<span>${esc(code)} 目前沒有報價</span>`;
+      cmp += ` <button class="btn" id="avg-write">寫回持股</button>`;
+    }
+    $("avg-cmp").innerHTML = cmp;
+  }
+  function avgMsg(t) { $("avg-msg").textContent = t; clearTimeout(avgMsg.t); avgMsg.t = setTimeout(() => { $("avg-msg").textContent = ""; }, 5000); }
+  function avgStore() { avg.rows = avgRowsData(); saveAvg(); }
+
   // ── 自選股表格 ──
   function renderTable() {
-    $("wl-thead").innerHTML = theadHtml(wlTab);
     $("wl-count").textContent = watchlist.length;
     $("us-count").textContent = usWatchlist.length;
+    if (wlTab === "avg") { updateAvg(); return; }       // 均價計算分頁:只更新數字,不重畫輸入框
+    $("wl-thead").innerHTML = theadHtml(wlTab);
     if (wlTab === "us") { renderUSTable(); return; }
     $("stock-tbody").innerHTML = ordered(watchlist, "tw").map(code => {
       const v = valMap[code], h = holdings[code] || {}, e = effective(code), on = chart.code === code;
@@ -2124,6 +2278,93 @@ HTML = r"""<!DOCTYPE html>
     endPage("程式已結束。要再使用時,請重新執行「啟動.bat」。");
   });
   $("add-btn").addEventListener("click", () => addStock());
+  // 均價計算的操作
+  $("avg-rows").addEventListener("input", () => { updateAvg(); avgStore(); });
+  $("avg-rows").addEventListener("keydown", e => {
+    if (e.key !== "Enter") return;
+    const inputs = [...$("avg-rows").querySelectorAll("input")], i = inputs.indexOf(e.target);
+    if (i < 0) return;
+    e.preventDefault();
+    if (i === inputs.length - 1) { avgStore(); avg.rows.push({ p: "", q: "" }); saveAvg(); buildAvg(); }
+    const next = $("avg-rows").querySelectorAll("input")[i + 1];
+    if (next) next.focus();
+  });
+  $("avg-rows").addEventListener("click", e => {
+    const b = e.target.closest("[data-avgrm]");
+    if (!b) return;
+    avgStore();
+    avg.rows.splice(+b.dataset.avgrm, 1);
+    saveAvg(); buildAvg();
+  });
+  $("avg-add").addEventListener("click", () => {
+    avgStore(); avg.rows.push({ p: "", q: "" }); saveAvg(); buildAvg();
+    const ins = $("avg-rows").querySelectorAll("input"); ins[ins.length - 2].focus();
+  });
+  $("avg-clear").addEventListener("click", () => {
+    if (avgCalc().n && !confirm("要清空所有價格與數量嗎?")) return;
+    avg.rows = []; saveAvg(); buildAvg();
+  });
+  $("avg-unit").addEventListener("click", e => {
+    const b = e.target.closest("button[data-u]");
+    if (!b || b.dataset.u === avg.unit) return;
+    avgStore();                                         // 切換單位時一併換算已填的數量,總股數不變
+    const f = b.dataset.u === "lot" ? 1 / 1000 : 1000;
+    avg.rows = avg.rows.map(r => ({ p: r.p, q: num(r.q) > 0 ? String(+(num(r.q) * f).toFixed(3)) : r.q }));
+    avg.unit = b.dataset.u; saveAvg(); buildAvg();
+  });
+  $("avg-code").addEventListener("change", () => { avg.code = $("avg-code").value; saveAvg(); updateAvg(); });
+  $("avg-load").addEventListener("click", () => {
+    const code = avg.code, h = code ? holdings[code] : null;
+    if (!code) { avgMsg("請先在「標的」選擇一檔股票"); return; }
+    if (!h || !(h.shares > 0) || !(h.cost > 0)) { avgMsg(`${code} 目前沒有填寫持有股數與均價`); return; }
+    avgStore();
+    const row = { p: String(h.cost), q: String(avg.unit === "lot" ? +(h.shares / 1000).toFixed(3) : h.shares) };
+    if (avg.rows.length && !avg.rows[0].p && !avg.rows[0].q) avg.rows[0] = row; else avg.rows.unshift(row);
+    saveAvg(); buildAvg();
+    avgMsg(`已帶入 ${code} 目前持股:${fmt0(h.shares)} 股,均價 ${fmt(h.cost)}`);
+  });
+  $("avg-cmp").addEventListener("click", e => {
+    if (!e.target.closest("#avg-write")) return;
+    const code = avg.code, c = avgCalc();
+    if (!code || !c.n) return;
+    const old = holdings[code] || {}, shares = Math.round(c.qty), cost = Math.round(c.avgP * 10000) / 10000;
+    const msg = `要把 ${code} ${nameOf(code)} 的持股改成下面的數字嗎?\n\n持有股數:${old.shares ? fmt0(old.shares) : "—"} → ${fmt0(shares)}\n`
+      + `持有均價:${old.cost ? fmt(old.cost) : "—"} → ${fmt(cost)}` + (feeCfg.inclFee ? "\n\n注意:你的設定是「均價已含買進手續費」,這裡算出的均價不含手續費。" : "");
+    if (!confirm(msg)) return;
+    holdings[code] = { shares, cost };
+    save(LS.hold, holdings);
+    renderAll();
+    avgMsg(`已更新 ${code} 的持股`);
+  });
+  $("avg-save").addEventListener("click", () => {
+    avgStore();
+    if (!avgCalc().n) { avgMsg("還沒有填寫任何價格與數量"); return; }
+    const d = new Date(), def = (avg.code ? avg.code + " " + nameOf(avg.code) + " " : "") + `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+    const name = (prompt("紀錄名稱:", def) || "").trim().slice(0, 40);
+    if (!name) return;
+    const rec = { name, rows: avg.rows.filter(r => r.p || r.q), unit: avg.unit, code: avg.code, at: Date.now() };
+    const i = avg.saved.findIndex(r => r.name === name);
+    if (i >= 0) avg.saved[i] = rec; else avg.saved.unshift(rec);
+    avg.saved = avg.saved.slice(0, 30);
+    saveAvg(); avgSavedOptions(name);
+    avgMsg(`已儲存「${name}」`);
+  });
+  $("avg-saved").addEventListener("change", () => {
+    const r = avg.saved[+$("avg-saved").value];
+    if (!r) return;
+    avg.rows = r.rows.map(x => ({ p: x.p, q: x.q })); avg.unit = r.unit || "share"; avg.code = r.code || "";
+    saveAvg(); buildAvg(); avgSavedOptions(r.name);
+    avgMsg(`已載入「${r.name}」`);
+  });
+  $("avg-del").addEventListener("click", () => {
+    const i = $("avg-saved").value;
+    if (i === "") { avgMsg("請先在右側選單選擇要刪除的紀錄"); return; }
+    const r = avg.saved[+i];
+    if (!r || !confirm(`要刪除「${r.name}」嗎?`)) return;
+    avg.saved.splice(+i, 1); saveAvg(); avgSavedOptions();
+    avgMsg(`已刪除「${r.name}」`);
+  });
+
   $("wl-tabs").addEventListener("click", e => {
     const b = e.target.closest("button[data-t]");
     if (!b || b.dataset.t === wlTab) return;
@@ -2385,331 +2626,425 @@ WIDGET_HTML = r"""<!DOCTYPE html>
 })();
 </script>
 <style>
-  :root { --surface:#FFFFFF; --surface-2:#EEF1F4; --line:#DCE1E8; --text:#18202B; --muted:#596575;
-    --faint:#8D98A6; --accent:#2F5D8A; --accent-ink:#FFFFFF; --up:#C8372D; --down:#1F8556; --flat:#6B7785; color-scheme:light; }
-  :root[data-theme="dark"] { --surface:#1C2128; --surface-2:#242B34; --line:#303843; --text:#E4E8ED;
-    --muted:#9AA5B1; --faint:#6B7682; --accent:#8AAFD3; --accent-ink:#14181D; --up:#E06B60; --down:#52B48A; --flat:#8C97A3; color-scheme:dark; }
+  :root { --bg:#FFFFFF; --bg2:#EEF1F4; --line:#DCE1E8; --text:#18202B; --muted:#596575; --faint:#8D98A6;
+    --accent:#2F5D8A; --accent-ink:#FFFFFF; --up:#C8372D; --down:#1F8556; --flat:#6B7785; color-scheme:light; }
+  :root[data-theme="dark"] { --bg:#1C2128; --bg2:#242B34; --line:#303843; --text:#E4E8ED; --muted:#A0ABB7;
+    --faint:#7D8894; --accent:#8AAFD3; --accent-ink:#14181D; --up:#E06B60; --down:#52B48A; --flat:#8C97A3; color-scheme:dark; }
   * { box-sizing:border-box; }
   html, body { height:100%; }
-  body { margin:0; background:var(--surface); color:var(--text); overflow-y:auto;
-    font:13px/1.4 'Microsoft JhengHei','Noto Sans TC','PingFang TC',sans-serif; user-select:none; }
-  .mono { font-family:Consolas,'IBM Plex Mono',ui-monospace,monospace; font-variant-numeric:tabular-nums; }
-  .hd { display:flex; align-items:center; gap:8px; padding:6px 6px 6px 10px; border-bottom:1px solid var(--line);
-    font-size:11.5px; color:var(--faint); position:sticky; top:0; background:var(--surface); z-index:2; }
-  .hd b { color:var(--text); font-size:13px; margin-right:auto; }
-  .st { color:var(--accent); font-weight:700; }
+  body { margin:0; background:var(--bg); color:var(--text); display:flex; flex-direction:column; overflow:hidden;
+    font:13px/1.4 -apple-system,'PingFang TC','Microsoft JhengHei','Noto Sans TC',sans-serif; user-select:none; -webkit-user-select:none; }
+  .mono { font-family:ui-monospace,'SF Mono',Menlo,Consolas,'IBM Plex Mono',monospace; font-variant-numeric:tabular-nums; }
+  .ce { color:var(--up); } .cd { color:var(--down); } .cf { color:var(--flat); } .cx { color:var(--faint); }
+
+  .hd { flex:none; display:flex; align-items:center; gap:8px; height:30px; padding:0 4px 0 10px; border-bottom:1px solid var(--line); }
+  .hd b { font-size:13px; margin-right:auto; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .st { font-size:11.5px; color:var(--accent); font-weight:700; white-space:nowrap; }
   .st.off { color:var(--up); }
-  .gear { background:none; border:1px solid transparent; border-radius:6px; color:var(--muted); cursor:pointer;
-    padding:3px; display:flex; }
-  .gear:hover, .gear.on { border-color:var(--line); background:var(--surface-2); color:var(--text); }
-  .gear svg { width:16px; height:16px; }
+  .tm { font-size:11.5px; color:var(--faint); white-space:nowrap; }
+  .menu-btn { width:30px; height:26px; flex:none; background:none; border:1px solid transparent; border-radius:6px; color:var(--muted);
+    cursor:pointer; display:flex; align-items:center; justify-content:center; }
+  .menu-btn:hover, .menu-btn.on { background:var(--bg2); border-color:var(--line); color:var(--text); }
+
+  .ticker { flex:none; height:24px; overflow:hidden; background:var(--bg2); border-bottom:1px solid var(--line); position:relative; }
+  .ticker[hidden] { display:none; }
+  .tk-track { display:inline-flex; height:100%; white-space:nowrap; animation:tick var(--tk-dur, 60s) linear infinite; }
+  .ticker:hover .tk-track { animation-play-state:paused; }
+  @keyframes tick { to { transform:translateX(-50%); } }
+  .tk { display:inline-flex; align-items:center; gap:6px; padding:0 12px; border-right:1px solid var(--line); font-size:12px; }
+  .tk .n { color:var(--muted); }
+  .tk .p { font-weight:700; }
+
+  .main { flex:1; min-height:0; overflow-y:auto; }
   .idx { display:grid; grid-template-columns:1fr 1fr; border-bottom:1px solid var(--line); }
-  .idx > div { padding:6px 10px; min-width:0; }
-  .idx > div + div { border-left:1px solid var(--line); }
-  .lbl { font-size:11.5px; color:var(--muted); }
-  .v { font-size:16px; font-weight:600; white-space:nowrap; }
+  .idx > button { all:unset; box-sizing:border-box; display:block; padding:5px 10px; min-width:0; cursor:pointer; border-bottom:1px solid var(--line); }
+  .idx > button:nth-child(odd) { border-right:1px solid var(--line); }
+  .idx > button:nth-last-child(-n+2) { border-bottom:none; }
+  .idx > button:nth-last-child(1):nth-child(odd) { border-bottom:none; }
+  .idx > button:hover { background:var(--bg2); }
+  .idx > button.sel { box-shadow:inset 3px 0 0 var(--accent); }
+  .lbl { font-size:11.5px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .v { font-size:16px; font-weight:700; white-space:nowrap; }
   .s { font-size:11.5px; white-space:nowrap; }
-  .pf { display:flex; justify-content:space-between; align-items:baseline; gap:8px; padding:6px 10px;
-    background:var(--surface-2); border-bottom:1px solid var(--line); }
-  .pf .v { font-size:15px; }
-  .r { display:grid; grid-template-columns:minmax(0,1fr) auto auto; gap:10px; align-items:baseline;
-    padding:5px 10px; border-bottom:1px solid var(--surface-2); }
+  .pf { display:flex; justify-content:space-between; align-items:baseline; gap:8px; padding:5px 10px;
+    background:var(--bg2); border-bottom:1px solid var(--line); }
+  .pf .v { font-size:14px; }
+  .rows { }
+  .r { display:grid; grid-template-columns:52px minmax(0,1fr) auto var(--rw, 64px); gap:6px; align-items:center;
+    height:26px; padding:0 10px; border-bottom:1px solid var(--bg2); cursor:pointer; }
+  .r:hover { background:var(--bg2); }
+  .r.sel { box-shadow:inset 3px 0 0 var(--accent); }
+  .r .c { color:var(--accent); font-weight:700; font-size:12.5px; }
   .r .n { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .r .c { color:var(--accent); font-weight:600; margin-right:6px; }
-  .r .p { text-align:right; font-weight:600; }
-  .r .q { text-align:right; min-width:64px; font-size:12px; }
+  .r .p { text-align:right; font-weight:700; font-size:12.5px; padding:1px 4px; border-radius:4px; min-width:76px; }
+  .r .p.lamp-up { background:var(--up); color:#fff; }
+  .r .p.lamp-down { background:var(--down); color:#fff; }
+  .r .q { text-align:right; font-size:12px; white-space:nowrap; }
   .msg { padding:16px 12px; color:var(--faint); text-align:center; line-height:1.6; }
 
-  #panel { position:fixed; inset:34px 0 0 0; background:var(--surface); z-index:3; overflow-y:auto; padding:4px 12px 14px; }
-  #panel[hidden] { display:none; }
-  .sec { padding:10px 0; border-bottom:1px solid var(--surface-2); }
-  .sec:last-child { border-bottom:none; }
-  .sec h4 { margin:0 0 7px; font-size:12.5px; color:var(--muted); font-weight:600; }
-  .row { display:flex; align-items:center; gap:10px; }
-  input[type=range] { flex:1; accent-color:var(--accent); }
-  .seg { display:inline-flex; border:1px solid var(--line); border-radius:6px; overflow:hidden; }
-  .seg button { background:var(--surface); border:none; border-right:1px solid var(--line); padding:5px 12px;
-    font:inherit; color:var(--muted); cursor:pointer; }
-  .seg button:last-child { border-right:none; }
-  .seg button.on { background:var(--accent); color:var(--accent-ink); font-weight:700; }
-  select { font:inherit; color:inherit; background:var(--surface); border:1px solid var(--line); border-radius:6px; padding:4px 8px; }
-  label { display:flex; align-items:center; gap:6px; cursor:pointer; }
-  .btn { font:inherit; font-weight:700; background:var(--surface); color:var(--accent); border:1px solid var(--accent);
-    border-radius:6px; padding:6px 12px; cursor:pointer; }
-  .btn.danger { color:var(--up); border-color:var(--up); }
-  .note { font-size:11.5px; color:var(--faint); margin-top:5px; line-height:1.5; }
+  .chart { flex:none; height:170px; border-top:1px solid var(--line); display:flex; flex-direction:column; background:var(--bg); }
+  .chart[hidden] { display:none; }
+  body.chart-only .chart { height:auto; flex:1; border-top:none; }
+  .ch-hd { display:flex; align-items:center; gap:8px; height:28px; padding:0 4px 0 10px; }
+  .ch-hd b { margin-right:auto; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .ch-x { width:26px; height:24px; background:none; border:none; color:var(--muted); cursor:pointer; font-size:14px; border-radius:6px; }
+  .ch-x:hover { background:var(--bg2); color:var(--text); }
+  .ch-body { flex:1; min-height:0; position:relative; }
+  .ch-body svg { position:absolute; inset:0; width:100%; height:100%; }
+  .ch-msg { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:var(--faint); font-size:12px; text-align:center; padding:0 12px; }
+
+  .opa { flex:none; display:flex; align-items:center; gap:8px; height:36px; padding:0 8px 0 10px; background:var(--bg2); border-top:1px solid var(--line); }
+  .opa[hidden] { display:none; }
+  .opa span { font-size:12px; color:var(--muted); }
+  .opa input { flex:1; accent-color:var(--accent); }
+  .opa .val { width:38px; text-align:right; color:var(--text); font-weight:700; }
+  .btn { font:inherit; font-size:12px; font-weight:700; background:var(--accent); color:var(--accent-ink); border:none; border-radius:6px; padding:5px 10px; cursor:pointer; }
+
+  /* ☰ 選單 */
+  .pop { position:fixed; top:31px; right:4px; width:236px; max-height:calc(100% - 36px); overflow-y:auto; z-index:10;
+    background:var(--bg); border:1px solid var(--line); border-radius:8px; box-shadow:0 8px 24px rgba(0,0,0,.22); padding:4px 0; }
+  .pop[hidden] { display:none; }
+  .mi { display:flex; align-items:center; gap:8px; width:100%; background:none; border:none; padding:6px 12px; font:inherit;
+    color:var(--text); text-align:left; cursor:pointer; }
+  .mi:hover { background:var(--bg2); }
+  .mi .ck { width:12px; color:var(--accent); font-weight:700; }
+  .mh { padding:7px 12px 2px; font-size:11.5px; color:var(--faint); font-weight:700; }
+  .sep { height:1px; background:var(--line); margin:4px 0; }
+  .mi.upd { color:var(--accent); font-weight:700; }
+  .mi.danger { color:var(--up); }
 </style>
 </head>
 <body>
-<div class="hd">
-  <b>台股觀察</b>
-  <span class="st" id="st"></span><span class="mono" id="tm"></span>
-  <button class="gear" id="gear" aria-label="小工具設定" title="設定">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg>
+<div class="hd" id="hd">
+  <b id="title">台股觀察</b>
+  <span class="st" id="st"></span><span class="tm mono" id="tm"></span>
+  <button class="menu-btn" id="menu-btn" aria-label="小工具選單" title="選單">
+    <svg width="14" height="12" viewBox="0 0 14 12" aria-hidden="true"><rect y="0" width="14" height="1.8" rx=".9" fill="currentColor"/><rect y="5" width="14" height="1.8" rx=".9" fill="currentColor"/><rect y="10" width="14" height="1.8" rx=".9" fill="currentColor"/></svg>
   </button>
 </div>
-<div id="w"><div class="msg">載入中…</div></div>
-
-<div id="panel" hidden>
-  <div class="sec" id="sec-win">
-    <h4>透明度 <span class="mono" id="op-val"></span></h4>
-    <div class="row"><input type="range" id="op" min="30" max="100" step="5" aria-label="透明度"></div>
-    <div class="row" style="margin-top:8px"><label><input type="checkbox" id="top"> 永遠置頂</label></div>
-  </div>
-  <div class="sec" id="sec-nowin" hidden>
-    <div class="note" style="margin:0">透明度與置頂需要在 Windows 上,並用 Edge 或 Chrome 開啟小工具。</div>
-  </div>
-  <div class="sec">
-    <h4>配色</h4>
-    <div class="seg" id="theme"><button data-t="light">淺色</button><button data-t="dark">深色</button></div>
-  </div>
-  <div class="sec">
-    <h4>更新週期</h4>
-    <select id="refresh" aria-label="更新週期">
-      <option value="0.5">每 30 秒</option>
-      <option value="1">每 1 分鐘</option>
-      <option value="5">每 5 分鐘</option>
-      <option value="10">每 10 分鐘</option>
-      <option value="30">每 30 分鐘</option>
-      <option value="60">每 60 分鐘</option>
-    </select>
-    <div class="note">自選股與持股請在網頁版編輯,小工具會自動同步。</div>
-  </div>
-  <div class="sec">
-    <div class="row" style="flex-wrap:wrap">
-      <button class="btn" id="to-page">改用網頁版</button>
-      <button class="btn danger" id="quit">結束程式</button>
-    </div>
-  </div>
+<div class="ticker" id="ticker" hidden><div class="tk-track" id="tk-track"></div></div>
+<div class="main" id="main"><div class="msg">載入中…</div></div>
+<div class="chart" id="chart" hidden>
+  <div class="ch-hd"><b id="ch-title"></b><span class="mono s" id="ch-val"></span><button class="ch-x" id="ch-x" aria-label="關閉走勢圖">✕</button></div>
+  <div class="ch-body" id="ch-body"></div>
 </div>
+<div class="opa" id="opa" hidden>
+  <span>透明度</span><input type="range" id="opa-r" min="20" max="100" step="1" aria-label="透明度"><span class="val mono" id="opa-v"></span>
+  <button class="btn" id="opa-done">完成</button>
+</div>
+<div class="pop" id="pop" hidden></div>
 
 <script>
 (() => {
   "use strict";
   const $ = id => document.getElementById(id);
-  const num = s => { if (s === null || s === undefined) return NaN; const v = parseFloat(String(s).replace(/,/g, "")); return Number.isFinite(v) ? v : NaN; };
-  const fmt = (v, d = 2) => Number.isFinite(v) ? v.toLocaleString("zh-TW", { minimumFractionDigits: d, maximumFractionDigits: d }) : "—";
-  const fmt0 = v => Number.isFinite(v) ? Math.round(v).toLocaleString("zh-TW") : "—";
-  const colorOf = v => v > 0 ? "var(--up)" : v < 0 ? "var(--down)" : "var(--flat)";
-  const sign = v => v > 0 ? "▲" : v < 0 ? "▼" : "─";
+  const P = new URLSearchParams(location.search);
+  const SHELL = P.get("shell") || "";              // "mac":由 Mac 原生視窗承載,可調透明度與置頂
+  const CHART_ONLY = P.get("chart");               // 另開的走勢圖視窗
   const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const CK = { up: "ce", down: "cd", flat: "cf", faint: "cx" };
+  const ckCls = k => CK[k] || "cf";
+  const num = v => { const x = parseFloat(String(v ?? "").replace(/,/g, "")); return Number.isFinite(x) ? x : NaN; };
+  const fmt = (v, d = 2) => Number.isFinite(v) ? v.toLocaleString("zh-TW", { minimumFractionDigits: d, maximumFractionDigits: d }) : "—";
+  const post = (path, body) => fetch(path, { method: "POST", headers: { "X-TW": "1", "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+  const getJSON = async url => { const r = await fetch(url, { cache: "no-store" }); if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "HTTP " + r.status); return r.json(); };
 
-  const K = { wl: "tw-watchlist", hold: "tw-holdings", fee: "tw-feecfg", last: "tw-lastknown",
-              theme: "tw-w-theme", mainTheme: "tw-theme", refresh: "tw-w-refresh", opacity: "tw-w-opacity", top: "tw-w-top" };
-  let S = {}, isWin = false, stopped = false;
-  let watchlist = [], holdings = {}, feeCfg = { disc: 0.6, inclFee: false, net: true }, lastKnown = {};
-  let stockMap = null, taiexDaily = null, rtMap = {}, rtLive = false, dailyAt = 0, timer = null, busy = false, fails = 0;
+  let snap = null, stopped = false, timer = null, fails = 0, upd = null, chart = null, tkSig = "";
 
-  const post = (path, body) => fetch(path, { method: "POST", headers: { "X-TW": "1", "Content-Type": "application/json" },
-                                             body: JSON.stringify(body || {}) });
-  const getJSON = async url => { const r = await fetch(url, { cache: "no-store" }); if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); };
-  const parse = (k, d) => { try { const v = JSON.parse(S[k] ?? "null"); return v ?? d; } catch (e) { return d; } };
-  function setState(k, v) {
-    S[k] = v;
-    try { localStorage.setItem(k, v); } catch (e) {}
-    post("/api/state", { state: { [k]: v } }).catch(() => {});
+  function setState(obj) {
+    for (const [k, v] of Object.entries(obj)) { try { localStorage.setItem(k, v); } catch (e) {} }
+    return post("/api/state", { state: obj }).catch(() => {});
   }
-  function readState() {
-    const wl = parse(K.wl, []);
-    watchlist = Array.isArray(wl) ? wl : [];
-    holdings = parse(K.hold, {}) || {};
-    feeCfg = Object.assign({ disc: 0.6, inclFee: false, net: true }, parse(K.fee, {}) || {});
-    lastKnown = parse(K.last, {}) || {};
-  }
+  function applyTheme(t) { document.documentElement.setAttribute("data-theme", t === "dark" ? "dark" : "light"); }
 
-  // ── 報價與損益(與網頁版相同算法)──
-  const FEE_RATE = 0.001425, MIN_FEE = 20;
-  function calcPL(code, price, shares, cost) {
-    const gross = (price - cost) * shares, basis = cost * shares;
-    if (!feeCfg.net) return { pl: gross, basis };
-    const buyFee = feeCfg.inclFee ? 0 : Math.max(basis * FEE_RATE * feeCfg.disc, MIN_FEE);
-    const sellFee = Math.max(price * shares * FEE_RATE * feeCfg.disc, MIN_FEE);
-    const tax = price * shares * (code.startsWith("00") ? 0.001 : 0.003);
-    return { pl: gross - buyFee - sellFee - tax, basis: basis + buyFee };
-  }
-  // 成交價常在漲跌停鎖死時顯示「-」:跌停鎖死只剩賣單(取賣價),漲停鎖死只剩買單(取買價)
-  function rtPrice(it) {
-    const first = s => { for (const x of String(s || "").split("_")) { const v = num(x); if (v > 0) return v; } return NaN; };
-    for (const v of [num(it.z), num(it.pz)]) if (v > 0) return v;
-    const b = first(it.b), a = first(it.a);
-    return Number.isFinite(b) ? b : a;
-  }
-  function rtTag(it, p) {
-    const up = num(it.u), dn = num(it.w);
-    if (p > 0 && dn > 0 && Math.abs(p - dn) < 1e-6) return "跌停";
-    if (p > 0 && up > 0 && Math.abs(p - up) < 1e-6) return "漲停";
-    return "";
-  }
-  function effective(code) {
-    const rt = rtMap[code], s = stockMap ? stockMap[code] : null;
-    if (rt) {
-      const p = rtPrice(rt), y = num(rt.y);
-      if (Number.isFinite(p) && y > 0) return { price: p, chg: p - y, pct: (p / y - 1) * 100, tag: rtTag(rt, p) };
-      if (y > 0) return { price: y, chg: NaN, pct: NaN, tag: "尚未成交" };
-    }
-    if (s) { const c = num(s.ClosingPrice), ch = num(s.Change), pv = c - ch; if (Number.isFinite(c)) return { price: c, chg: ch, pct: pv ? (ch / pv) * 100 : NaN }; }
-    const lk = lastKnown[code];
-    return lk && Number.isFinite(lk.price) ? { price: lk.price, chg: NaN, pct: NaN, stale: true } : null;
-  }
-  function indexQuote(key) {
-    const rt = rtMap[key];
-    if (rt) { const p = rtPrice(rt), y = num(rt.y); if (Number.isFinite(p) && y > 0) return { price: p, chg: p - y, pct: (p / y - 1) * 100 }; }
-    if (key === "t00" && taiexDaily) {
-      const r = taiexDaily, c = num(r["收盤指數"]), dir = r["漲跌(+/-)"] === "-" ? -1 : r["漲跌(+/-)"] === "+" ? 1 : 0;
-      if (Number.isFinite(c)) return { price: c, chg: Math.abs(num(r["漲跌點數"])) * dir || 0, pct: Math.abs(num(r["漲跌百分比"])) * dir || 0 };
-    }
-    return null;
-  }
-  const nameOf = code => (stockMap && stockMap[code] ? stockMap[code].Name : "") || (rtMap[code] ? rtMap[code].n : "") ||
-    (lastKnown[code] ? lastKnown[code].name : "") || "";
-
+  // ── 主畫面:依伺服器提供的快照繪製(與 Windows 原生小工具相同的資料與規則)──
   function render() {
-    let html = '<div class="idx">';
-    for (const [key, label] of [["t00", "加權指數"], ["o00", "櫃買指數"]]) {
-      const q = indexQuote(key);
-      html += `<div><div class="lbl">${label}</div><div class="v mono">${q ? fmt(q.price) : "—"}</div>
-        <div class="s mono" style="color:${q ? colorOf(q.chg) : "var(--faint)"}">${q ? sign(q.chg) + " " + fmt(Math.abs(q.chg)) + " (" + fmt(Math.abs(q.pct)) + "%)" : "—"}</div></div>`;
+    const s = snap, cfg = s.cfg;
+    applyTheme(cfg.theme);
+    $("title").textContent = s.title;
+    $("st").textContent = s.status;
+    $("st").className = "st" + (s.ok ? "" : " off");
+    $("tm").textContent = s.time;
+    renderTicker();
+    const sel = chart && chart.key;
+    let h = '<div class="idx">';
+    for (const [label, val, chg, ck, key] of s.indices) {
+      h += `<button data-key="${esc(key || "")}" data-label="${esc(label)}" class="${key && key === sel ? "sel" : ""}">
+        <div class="lbl">${esc(label)}</div><div class="v mono">${esc(val)}</div><div class="s mono ${ckCls(ck)}">${esc(chg)}</div></button>`;
     }
-    html += "</div>";
-    let cost = 0, pl = 0, n = 0;
-    for (const code of watchlist) {
-      const h = holdings[code], e = effective(code);
-      if (!h || !(h.shares > 0) || !(h.cost > 0) || !e || !Number.isFinite(e.price)) continue;
-      const r = calcPL(code, e.price, h.shares, h.cost); cost += r.basis; pl += r.pl; n++;
+    h += "</div>";
+    if (s.pf) {
+      const [plt, rett, ck] = s.pf;
+      h += `<div class="pf"><span class="lbl">未實現損益</span><span><span class="v mono ${ckCls(ck)}">${esc(plt)}</span>
+        <span class="s mono ${ckCls(ck)}">&nbsp;${esc(rett)}</span></span></div>`;
     }
-    if (n) {
-      const ret = cost > 0 ? (pl / cost) * 100 : NaN;
-      html += `<div class="pf"><span class="lbl">未實現損益</span><span>
-        <span class="v mono" style="color:${colorOf(pl)}">${(pl > 0 ? "+" : "") + fmt0(pl)}</span>
-        <span class="s mono" style="color:${colorOf(Number.isFinite(ret) ? ret : 0)}">${Number.isFinite(ret) ? (ret > 0 ? "+" : "") + fmt(ret) + "%" : ""}</span></span></div>`;
+    const plMode = cfg.rcol === "pl";
+    document.body.style.setProperty("--rw", plMode ? "80px" : "64px");
+    h += '<div class="rows">';
+    if (s.empty) h += '<div class="msg">尚無自選股,請在網頁版加入</div>';
+    for (const row of s.rows) {
+      const [code, name, price, pct, ck, key, tag, pltxt, plck] = row;
+      const [rt, rck] = plMode && pltxt !== undefined ? [pltxt, plck] : [pct, ck];
+      const lamp = tag === "漲停" ? "lamp-up" : tag === "跌停" ? "lamp-down" : ckCls(ck);
+      h += `<div class="r${key && key === sel ? " sel" : ""}" data-key="${esc(key || "")}" data-label="${esc((code + " " + name).trim())}">
+        <span class="c mono">${esc(code)}</span><span class="n">${esc(name)}</span>
+        <span class="p mono ${lamp}">${esc(price)}</span><span class="q mono ${ckCls(rck)}">${esc(rt)}</span></div>`;
     }
-    if (!watchlist.length) html += '<div class="msg">尚無自選股,請在網頁版加入</div>';
-    for (const code of watchlist) {
-      const e = effective(code), col = !e || e.stale ? "var(--faint)" : colorOf(e.chg);
-      const q = !e ? "—" : e.stale ? "暫無報價" : Number.isFinite(e.pct) ? sign(e.chg) + " " + fmt(Math.abs(e.pct)) + "%" : (e.tag || "—");
-      html += `<div class="r"><span class="n"><span class="c mono">${esc(code)}</span>${esc(nameOf(code))}${e && e.tag && Number.isFinite(e.pct) ? " " + e.tag : ""}</span>
-        <span class="p mono" style="color:${col}">${e ? fmt(e.price) : "—"}</span><span class="q mono" style="color:${col}">${q}</span></div>`;
-    }
-    $("w").innerHTML = html;
+    h += "</div>";
+    const keep = $("main").scrollTop;
+    $("main").innerHTML = h;
+    $("main").scrollTop = keep;
   }
 
-  async function loadState() {
-    const j = await getJSON("/api/state");
-    S = (j && j.state) || {};
-    isWin = !!(j && j.win);
-    readState();
+  function renderTicker() {
+    const box = $("ticker"), items = snap.ticker || [];
+    box.hidden = !(snap.cfg.ticker && items.length);
+    if (box.hidden) { tkSig = ""; return; }
+    const one = (it, dup) => `<span class="tk"${dup ? ' aria-hidden="true"' : ""}><span class="n">${esc(it[0])}</span>`
+      + `<span class="p mono ${it[3] === "faint" ? "" : ckCls(it[3])}">${esc(it[1])}</span><span class="mono ${ckCls(it[3])}">${esc(it[2])}</span></span>`;
+    const sig = items.map(i => i[0]).join("|");
+    const track = $("tk-track");
+    if (sig !== tkSig) {                                    // 項目沒變時只換數字,捲動不中斷
+      tkSig = sig;
+      track.innerHTML = items.map(i => one(i, false)).join("") + items.map(i => one(i, true)).join("");
+      requestAnimationFrame(() => { const w = track.scrollWidth / 2; if (w) track.style.setProperty("--tk-dur", Math.max(15, Math.round(w / 40)) + "s"); });
+    } else {
+      const nodes = track.children, n = items.length;
+      for (let i = 0; i < nodes.length; i++) {
+        const it = items[i % n], el = nodes[i];
+        el.children[1].textContent = it[1]; el.children[1].className = "p mono " + (it[3] === "faint" ? "" : ckCls(it[3]));
+        el.children[2].textContent = it[2]; el.children[2].className = "mono " + ckCls(it[3]);
+      }
+    }
   }
 
   async function load() {
-    if (busy || stopped) return;
-    busy = true;
+    if (stopped) return;
+    clearTimeout(timer);
     try {
-      await loadState();
-      const codes = watchlist.concat(["t00", "o00"]).join(",");
-      const needDaily = !stockMap || Date.now() - dailyAt > 3600e3;
-      const [d, ix, rt] = await Promise.allSettled([
-        needDaily ? getJSON("/api/daily") : Promise.resolve(null),
-        needDaily ? getJSON("/api/index") : Promise.resolve(null),
-        getJSON("/api/realtime?codes=" + encodeURIComponent(codes)),
-      ]);
-      if (d.status === "fulfilled" && Array.isArray(d.value)) {
-        const map = {};
-        for (const r of d.value) { const o = map[r.Code]; if (!o || (!(num(o.ClosingPrice) > 0) && num(r.ClosingPrice) > 0)) map[r.Code] = r; }
-        stockMap = map; dailyAt = Date.now();
-      }
-      if (ix.status === "fulfilled" && Array.isArray(ix.value)) taiexDaily = ix.value.find(r => r["指數"] === "發行量加權股價指數") || taiexDaily;
-      rtLive = false;
-      if (rt.status === "fulfilled" && Array.isArray(rt.value)) {
-        rtMap = {};
-        for (const it of rt.value) { if (it.c) rtMap[it.c] = it; if (Number.isFinite(rtPrice(it))) rtLive = true; }
-      }
+      snap = await getJSON("/api/widget/snapshot");
       fails = 0;
-      $("st").textContent = rtLive ? "即時" : stockMap ? "收盤" : "無資料";
-      $("st").className = "st" + (rtLive || stockMap ? "" : " off");
-      $("tm").textContent = new Date().toLocaleTimeString("zh-TW", { hour12: false });
-      render();
+      applyTheme(snap.cfg.theme);
+      if (!CHART_ONLY) render();
+      if (chart) loadChart(false);
     } catch (e) {
-      if (++fails >= 2) {
+      if (++fails >= 2 && !CHART_ONLY) {
         $("st").textContent = "未連線"; $("st").className = "st off";
-        $("w").innerHTML = '<div class="msg">無法連線到本機程式。<br>程式可能已結束,請重新執行「啟動.bat」。</div>';
+        $("main").innerHTML = '<div class="msg">無法連線到本機程式。<br>程式可能已結束,請重新啟動台股觀察。</div>';
       }
-    } finally {
-      busy = false;
+    }
+    const min = snap ? Math.max(0.5, snap.cfg.refresh) : 1;
+    timer = setTimeout(load, min * 60000);
+  }
+
+  // ── 走勢圖 ──
+  function chartUrl(key) {
+    if (key.startsWith("us:")) return "/api/us/intraday?symbol=" + encodeURIComponent(key.slice(3));
+    return "/api/intraday?code=" + encodeURIComponent(key);
+  }
+  async function loadChart(first) {
+    const c = chart;
+    if (!c) return;
+    if (first) { $("ch-body").innerHTML = '<div class="ch-msg">載入走勢中…</div>'; $("ch-val").textContent = ""; }
+    try {
+      const d = await getJSON(chartUrl(c.key));
+      if (chart !== c) return;
+      c.data = d; drawChart();
+    } catch (e) {
+      if (chart !== c) return;
+      if (!c.data) $("ch-body").innerHTML = `<div class="ch-msg">${esc(e.message || "目前沒有今日走勢資料")}</div>`;
     }
   }
+  function drawChart() {
+    const d = chart && chart.data, body = $("ch-body");
+    const prev = d ? num(d.prev) : NaN;
+    const ax = (d && d.axis) || { dur: 270, ticks: [[0, "09:00"], [270, "13:30"]] };
+    const pts = ((d && d.points) || []).map(p => [p.o !== undefined ? +p.o : (() => { const [h, m] = String(p.t).split(":"); return +h * 60 + +m - 540; })(), num(p.p)])
+      .filter(([o, v]) => Number.isFinite(v) && o >= 0 && o <= ax.dur);
+    if (!pts.length || !Number.isFinite(prev)) { body.innerHTML = '<div class="ch-msg">目前沒有今日走勢資料</div>'; return; }
+    const W = body.clientWidth || 300, H = body.clientHeight || 130, L = 10, R = W - 10, T = 14, B = H - 18;
+    const vals = pts.map(p => p[1]).concat(prev);
+    const vmax = Math.max(...vals), vmin = Math.min(...vals);
+    let lo = vmin, hi = vmax; if (hi === lo) { hi += 1; lo -= 1; }
+    const pad = (hi - lo) * .1; lo -= pad; hi += pad;
+    const X = o => L + (R - L) * o / ax.dur, Y = v => T + (B - T) * (hi - v) / (hi - lo);
+    const last = pts[pts.length - 1][1], chg = last - prev, col = chg >= 0 ? "var(--up)" : "var(--down)";
+    $("ch-val").textContent = `${fmt(last)}  ${chg > 0 ? "▲" : chg < 0 ? "▼" : "─"} ${fmt(Math.abs(chg / prev * 100))}%`;
+    $("ch-val").className = "mono s " + (chg > 0 ? "ce" : chg < 0 ? "cd" : "cf");
+    const line = pts.map(([o, v]) => X(o).toFixed(1) + "," + Y(v).toFixed(1)).join(" ");
+    const t0 = ax.ticks[0], t1 = ax.ticks[ax.ticks.length - 1];
+    body.innerHTML = `<svg viewBox="0 0 ${W} ${H}" aria-label="今日走勢">
+      <line x1="${L}" x2="${R}" y1="${Y(prev)}" y2="${Y(prev)}" stroke="var(--faint)" stroke-dasharray="3 3"/>
+      <polyline points="${line}" fill="none" stroke="${col}" stroke-width="1.6" stroke-linejoin="round"/>
+      <circle cx="${X(pts[pts.length - 1][0])}" cy="${Y(last)}" r="2.6" fill="${col}"/>
+      <text x="${L}" y="${T - 3}" font-size="10.5" fill="var(--faint)">高 ${fmt(vmax)}</text>
+      <text x="${L}" y="${B + 13}" font-size="10.5" fill="var(--faint)">${esc(t0 ? t0[1] : "")}</text>
+      <text x="${(L + R) / 2}" y="${B + 13}" font-size="10.5" fill="var(--faint)" text-anchor="middle">低 ${fmt(vmin)}</text>
+      <text x="${R}" y="${B + 13}" font-size="10.5" fill="var(--faint)" text-anchor="end">${esc(t1 ? t1[1] : "")}</text></svg>`;
+  }
+  function openChart(key, label) {
+    if (!key) return;
+    if (!CHART_ONLY && chart && chart.key === key) { closeChart(); return; }
+    if (!CHART_ONLY && snap && snap.cfg.chart === "window") {
+      if (SHELL === "mac") post("/api/widget/chart-window", { key, label }).catch(() => {});
+      else window.open(`/widget?chart=${encodeURIComponent(key)}&label=${encodeURIComponent(label)}`, "twchart", "width=440,height=260");
+      return;
+    }
+    chart = { key, label, data: null };
+    $("ch-title").textContent = label;
+    $("chart").hidden = false;
+    if (snap && !CHART_ONLY) render();
+    loadChart(true);
+  }
+  function closeChart() {
+    if (CHART_ONLY) {
+      if (SHELL === "mac") post("/api/widget/chart-window", { close: true }).catch(() => {});
+      else window.close();
+      return;
+    }
+    chart = null;
+    $("chart").hidden = true;
+    if (snap) render();
+  }
+  window.twOpenChart = (key, label) => { if (chart && chart.key === key) return; openChart(key, label); };   // 給 Mac 選單列呼叫
+  addEventListener("resize", () => { if (chart && chart.data) drawChart(); });
 
-  // ── 設定面板 ──
-  function applyTheme(t) {
-    document.documentElement.setAttribute("data-theme", t);
-    [...$("theme").children].forEach(b => b.classList.toggle("on", b.dataset.t === t));
-  }
-  function setTimer(min) {
-    if (timer) clearInterval(timer);
-    timer = setInterval(load, Math.max(0.5, min) * 60000);
-  }
-  function syncPanel() {
-    const op = Math.round(Math.min(1, Math.max(0.2, num(S[K.opacity] ?? "1") || 1)) * 100);
-    $("op").value = op; $("op-val").textContent = op + "%";
-    $("top").checked = (S[K.top] ?? "1") !== "0";
-    $("sec-win").hidden = !isWin; $("sec-nowin").hidden = isWin;
-    applyTheme(S[K.theme] || S[K.mainTheme] || "light");
-    const rf = S[K.refresh] || "1";
-    $("refresh").value = [...$("refresh").options].some(o => o.value === rf) ? rf : "1";
-  }
-  let opTimer = null;
-  function sendWindowStyle() {
-    clearTimeout(opTimer);
-    opTimer = setTimeout(() => {
-      const opacity = (+$("op").value) / 100, top = $("top").checked;
-      setState(K.opacity, String(opacity));
-      setState(K.top, top ? "1" : "0");
-      post("/api/widget", { opacity, top }).catch(() => {});
-    }, 120);
-  }
-
-  $("gear").addEventListener("click", () => {
-    const p = $("panel"), open = p.hidden;
-    if (open) syncPanel();
-    p.hidden = !open;
-    $("gear").classList.toggle("on", open);
+  $("main").addEventListener("click", e => {
+    const el = e.target.closest("[data-key]");
+    if (el && el.dataset.key) openChart(el.dataset.key, el.dataset.label);
   });
-  $("op").addEventListener("input", () => { $("op-val").textContent = $("op").value + "%"; sendWindowStyle(); });
-  $("top").addEventListener("change", sendWindowStyle);
-  $("theme").addEventListener("click", e => {
+  $("ch-x").addEventListener("click", closeChart);
+
+  // ── 透明度滑桿(只有 Mac 原生視窗或 Windows 原生小工具才有作用)──
+  let opaT = null, opaLast = 0;
+  function showOpacity(on) {
+    $("opa").hidden = !on;
+    if (on && snap) { const v = Math.round(snap.cfg.opacity * 100); $("opa-r").value = v; $("opa-v").textContent = v + "%"; }
+    if (chart && chart.data) requestAnimationFrame(drawChart);
+  }
+  function sendOpacity(save) {
+    const v = (+$("opa-r").value) / 100;
+    $("opa-v").textContent = Math.round(v * 100) + "%";
+    if (snap) snap.cfg.opacity = v;
+    const send = () => { opaLast = Date.now(); post("/api/widget", { opacity: v, top: snap ? snap.cfg.top : true }).catch(() => {}); };
+    clearTimeout(opaT);
+    if (save || Date.now() - opaLast > 60) send();          // 拖曳時每 60 毫秒更新一次,視窗跟著即時變化
+    else opaT = setTimeout(send, 60);
+    if (save) setState({ "tw-w-opacity": String(v) });
+  }
+  $("opa-r").addEventListener("input", () => sendOpacity(false));
+  $("opa-r").addEventListener("change", () => sendOpacity(true));
+  $("opa-done").addEventListener("click", () => showOpacity(false));
+
+  // ── ☰ 選單:與 Windows 小工具相同的設定 ──
+  const MENU = [
+    ["顯示內容", "tw-w-view", "view", [["auto", "自動(依時段切換)"], ["tw", "台股"], ["night", "台指期夜盤"], ["us", "美股"]]],
+    ["清單右欄", "tw-w-rcol", "rcol", [["pct", "漲跌幅"], ["pl", "持股損益"]]],
+    ["點擊後的走勢圖", "tw-w-chart", "chart", [["inline", "在小工具內展開"], ["window", "另開一個視窗"]]],
+    ["跑馬燈", "tw-w-ticker", "ticker", [["1", "捲動"], ["0", "關閉"]]],
+    ["配色", "tw-w-theme", "theme", [["light", "淺色"], ["dark", "深色"]]],
+    ["更新週期", "tw-w-refresh", "refresh", [["0.5", "每 30 秒"], ["1", "每 1 分鐘"], ["5", "每 5 分鐘"], ["10", "每 10 分鐘"], ["30", "每 30 分鐘"], ["60", "每 60 分鐘"]]],
+  ];
+  function cfgVal(field) {
+    const v = snap ? snap.cfg[field] : null;
+    if (field === "ticker") return v ? "1" : "0";
+    if (field === "refresh") return String(v);
+    return String(v ?? "");
+  }
+  function buildMenu() {
+    let h = "";
+    if (upd && upd.available) h += `<button class="mi upd" data-act="update">有新版本 v${esc(upd.latest)}:立即更新</button><div class="sep"></div>`;
+    if (SHELL === "mac") {
+      h += `<button class="mi" data-act="opacity"><span class="ck"></span>調整透明度…(目前 ${snap ? Math.round(snap.cfg.opacity * 100) : 100}%)</button>`;
+      h += `<button class="mi" data-act="top"><span class="ck">${snap && snap.cfg.top ? "✓" : ""}</span>永遠置頂</button>`;
+      h += `<button class="mi" data-act="reset-size"><span class="ck"></span>恢復預設大小</button><div class="sep"></div>`;
+    }
+    for (const [title, key, field, opts] of MENU) {
+      h += `<div class="mh">${title}</div>`;
+      const cur = cfgVal(field);
+      for (const [v, label] of opts) h += `<button class="mi" data-set="${key}" data-val="${v}"><span class="ck">${cur === v ? "✓" : ""}</span>${label}</button>`;
+    }
+    h += `<div class="sep"></div><button class="mi" data-act="refresh"><span class="ck"></span>立即更新報價</button>
+      <button class="mi" data-act="page"><span class="ck"></span>改用網頁版(可編輯自選股)</button>
+      <button class="mi danger" data-act="quit"><span class="ck"></span>結束程式</button>`;
+    $("pop").innerHTML = h;
+  }
+  function closeMenu() { $("pop").hidden = true; $("menu-btn").classList.remove("on"); }
+  $("menu-btn").addEventListener("click", e => {
+    e.stopPropagation();
+    if (!$("pop").hidden) { closeMenu(); return; }
+    buildMenu();
+    $("pop").hidden = false;
+    $("menu-btn").classList.add("on");
+  });
+  document.addEventListener("click", e => { if (!$("pop").hidden && !e.target.closest("#pop")) closeMenu(); });
+  $("pop").addEventListener("click", async e => {
     const b = e.target.closest("button");
     if (!b) return;
-    applyTheme(b.dataset.t);
-    setState(K.theme, b.dataset.t);
-  });
-  $("refresh").addEventListener("change", () => { setState(K.refresh, $("refresh").value); setTimer(+$("refresh").value); });
-  $("to-page").addEventListener("click", async () => {
-    try { await post("/api/mode", { mode: "page" }); } catch (e) {}
-    $("panel").hidden = true;
-    $("w").innerHTML = '<div class="msg">正在開啟網頁版,這個小工具會自動關閉…</div>';
-  });
-  $("quit").addEventListener("click", async () => {
-    if (!confirm("確定要結束台股觀察嗎?")) return;
-    stopped = true;
-    try { await post("/api/quit", {}); } catch (e) {}
-    $("panel").hidden = true;
-    $("w").innerHTML = '<div class="msg">程式已結束,可以關閉這個視窗。</div>';
+    closeMenu();
+    if (b.dataset.set) {
+      await setState({ [b.dataset.set]: b.dataset.val });
+      if (b.dataset.set === "tw-w-chart" && chart) closeChart();
+      if (b.dataset.set === "tw-w-theme") applyTheme(b.dataset.val);
+      load();
+      return;
+    }
+    const act = b.dataset.act;
+    if (act === "opacity") showOpacity(true);
+    else if (act === "top") {
+      const top = !(snap && snap.cfg.top);
+      if (snap) snap.cfg.top = top;
+      await setState({ "tw-w-top": top ? "1" : "0" });
+      post("/api/widget", { opacity: snap ? snap.cfg.opacity : 1, top }).catch(() => {});
+    } else if (act === "reset-size") post("/api/widget/reset-size", {}).catch(() => {});
+    else if (act === "refresh") load();
+    else if (act === "page") { post("/api/mode", { mode: "page" }).catch(() => {}); }
+    else if (act === "update") doUpdate();
+    else if (act === "quit") {
+      if (!confirm("確定要結束台股觀察嗎?")) return;
+      stopped = true;
+      post("/api/quit", {}).catch(() => {});
+      $("main").innerHTML = '<div class="msg">程式已結束。</div>';
+    }
   });
 
-  // ── 與本機程式保持連線:所有畫面都關閉後,程式會自動結束 ──
+  // ── 自動更新 ──
+  async function checkUpdate() { try { upd = await getJSON("/api/update/status"); } catch (e) {} }
+  async function doUpdate() {
+    if (!confirm(`要更新到 v${upd.latest} 嗎?完成後程式會自動重新啟動。`)) return;
+    let r;
+    try { r = await post("/api/update/apply", {}); } catch (e) { alert("無法連線到本機程式"); return; }
+    if (!r.ok) { alert("無法完成:" + ((await r.json().catch(() => ({}))).error || r.status)); return; }
+    stopped = true;
+    $("main").innerHTML = '<div class="msg">正在更新並重新啟動…</div>';
+    const cur = upd.current, t0 = Date.now();
+    const poll = async () => {
+      try { const v = (await getJSON("/api/version")).version; if (v !== cur) { location.reload(); return; } } catch (e) {}
+      if (Date.now() - t0 < 90000) setTimeout(poll, 1500);
+    };
+    setTimeout(poll, 3000);
+  }
+
+  // ── 與本機程式保持連線 ──
   const CID = "w-" + Math.random().toString(36).slice(2);
   const beat = () => { if (!stopped) post("/api/heartbeat?id=" + CID, {}).catch(() => {}); };
   setInterval(beat, 20000);
   addEventListener("pagehide", () => { try { navigator.sendBeacon("/api/bye?id=" + CID); } catch (e) {} });
-  addEventListener("pageshow", e => { if (e.persisted) beat(); });
 
   // ── 啟動 ──
-  (async () => {
-    beat();
-    try { await loadState(); } catch (e) {}
-    syncPanel();
-    setTimer(num(S[K.refresh] || "1") || 1);
-    load();
-  })();
+  if (CHART_ONLY) {
+    document.body.classList.add("chart-only");
+    $("hd").hidden = true; $("main").hidden = true;
+    $("hd").style.display = "none"; $("main").style.display = "none";
+    chart = { key: CHART_ONLY, label: P.get("label") || CHART_ONLY, data: null };
+    $("ch-title").textContent = chart.label;
+    $("chart").hidden = false;
+    loadChart(true);
+  }
+  beat();
+  load();
+  checkUpdate();
+  setInterval(checkUpdate, 30 * 60000);
 })();
 </script>
 </body>
@@ -2814,13 +3149,30 @@ class Handler(BaseHTTPRequestHandler):
                 opacity = min(1.0, max(0.2, float(body.get("opacity", 1))))
             except (TypeError, ValueError):
                 opacity = 1.0
+            top = bool(body.get("top", True))
             if IS_WIN:
                 hwnd = _native["hwnd"]
                 if hwnd:
-                    _apply_native_style(hwnd, {"opacity": opacity, "top": bool(body.get("top", True))})
+                    _apply_native_style(hwnd, {"opacity": opacity, "top": top})
+                applied = bool(hwnd)
             else:
-                hwnd = None
-            self._send_json(200, {"ok": True, "applied": bool(hwnd)})
+                applied = _mac_call(lambda: _mac["shell"].applyStyle(opacity, top))
+            self._send_json(200, {"ok": True, "applied": applied})
+            return
+
+        if parsed.path == "/api/widget/chart-window":
+            if body.get("close"):
+                _mac_call(lambda: _mac["shell"].closeChartWindow())
+            else:
+                key, label = str(body.get("key") or "")[:20], str(body.get("label") or "")[:60]
+                if re.fullmatch(r"(us:)?[\^A-Za-z0-9.=\-]{1,12}", key):
+                    _mac_call(lambda: _mac["shell"].openChartWindow(key, label))
+            self._send_json(200, {"ok": True})
+            return
+
+        if parsed.path == "/api/widget/reset-size":
+            _mac_call(lambda: _mac["shell"].resetSize())
+            self._send_json(200, {"ok": True})
             return
 
         if parsed.path == "/api/show":
@@ -2874,6 +3226,13 @@ class Handler(BaseHTTPRequestHandler):
 
         if parsed.path == "/widget":
             self._send(200, WIDGET_HTML.encode("utf-8"), "text/html; charset=utf-8")
+            return
+
+        if parsed.path == "/api/widget/snapshot":
+            try:
+                self._send_json(200, _build_snapshot())
+            except Exception as e:
+                self._send_json(502, {"error": f"{type(e).__name__}: {e}"})
             return
 
         if parsed.path == "/api/version":
@@ -3178,6 +3537,10 @@ def shutdown_app(reason):
         pass
     if _server is not None:
         threading.Thread(target=_server.shutdown, daemon=True).start()
+    try:
+        _mac_stop()
+    except Exception:
+        pass
 
 
 # ── Windows 視窗控制(置頂、透明度、位置)──
@@ -4099,7 +4462,7 @@ def _sort_rows(rows, metrics, spec):
     return has + miss
 
 
-def _build_snapshot():
+def _build_snapshot(force_ticker=False):
     """在背景執行緒取得資料並整理成畫面要顯示的文字與顏色。"""
     d = load_data()
     st = d.get("state", {})
@@ -4184,7 +4547,8 @@ def _build_snapshot():
 
     view = cfg["view"] if cfg["view"] != "auto" else widget_auto_view()
     txf, usq = None, {}
-    if view in ("night", "us") or cfg["ticker"]:
+    want_tk = cfg["ticker"] or force_ticker
+    if view in ("night", "us") or want_tk:
         try:
             txf = get_txf()
         except Exception as e:
@@ -4193,7 +4557,7 @@ def _build_snapshot():
     sort_spec = jload("tw-wl-sort", {})
     if not isinstance(sort_spec, dict):
         sort_spec = {}
-    if view == "us" or cfg["ticker"]:
+    if view == "us" or want_tk:
         usq = {q["symbol"]: q for q in get_us_quotes([x for x, _ in US_INDICES] + [x for x, _ in US_COMMODITIES] + us_wl)}
     elif view == "night":
         usq = {q["symbol"]: q for q in get_us_quotes(["GC=F", "CL=F", "BZ=F"])}
@@ -4298,7 +4662,7 @@ def _build_snapshot():
 
     # 跑馬燈:全部市場 + 商品 + 台股自選 + 美股自選(不論目前顯示哪一種畫面)
     ticker = []
-    if cfg["ticker"]:
+    if want_tk:
         def pct_txt(c, p):
             return f"{_sign(c)} {_fmt(abs(p))}%" if c is not None and p is not None else "—"
         for key, label in (("t00", "加權"), ("o00", "櫃買")):
@@ -5275,6 +5639,8 @@ def open_widget():
     if IS_WIN:
         start_native_widget()
         return True
+    if _mac.get("ok"):
+        return _mac_call(lambda: _mac["shell"].showWidget())
     return _open_widget_browser()
 
 
@@ -5283,6 +5649,456 @@ def close_widget():
         h = _native["hwnd"]
         if h:
             _u32.PostMessageW(h, WM_CLOSE, 0, 0)
+    elif _mac.get("ok"):
+        _mac_call(lambda: _mac["shell"].hideWidget())
+
+
+
+# ══════════════════════ v32:Mac 原生外殼(PyObjC)══════════════════════
+# 選單列圖示 + 浮動小工具面板(內嵌 WKWebView 顯示 /widget)。
+# 需要 pyobjc-framework-Cocoa 與 pyobjc-framework-WebKit(由「台股觀察.app」第一次啟動時自動安裝)。
+# 任何一步失敗都會退回原本的瀏覽器版,不會讓程式打不開。
+IS_MAC = sys.platform == "darwin"
+MAC_CID = "mac-app"
+_mac = {"ok": False, "shell": None, "snap": None, "rot": 0, "wake": threading.Event()}
+
+
+def _mac_native_available():
+    if not IS_MAC or os.environ.get("TW_NO_NATIVE") or "--no-native" in sys.argv:
+        return False
+    try:
+        import AppKit  # noqa: F401
+        import WebKit  # noqa: F401
+        from PyObjCTools import AppHelper  # noqa: F401
+        return True
+    except Exception as e:
+        log(f"Mac 原生介面元件未安裝,改用瀏覽器版小工具({type(e).__name__}: {e})")
+        return False
+
+
+def _mac_call(fn, *args):
+    """把工作交給主執行緒執行(AppKit 只能在主執行緒操作)。"""
+    if not _mac["ok"]:
+        return False
+    from PyObjCTools import AppHelper
+
+    def safe():
+        try:
+            fn(*args)
+        except Exception as e:
+            log(f"Mac 介面處理失敗:{type(e).__name__}: {e}")
+            traceback.print_exc()
+    AppHelper.callAfter(safe)
+    return True
+
+
+MB_SHOW_OPTS = [("auto", "自動(依時段)"), ("t00", "加權指數"), ("txf", "台指期"), ("pl", "持股損益"),
+                ("rotate", "輪播全部行情"), ("icon", "只顯示文字「台股」")]
+
+
+def _mb_short(name):
+    return (name.replace("指數", "").replace("台指期日盤", "台指").replace("台指期夜盤", "台指夜")
+            .replace("費城半導體", "費半").replace("西德州原油", "WTI").replace("布蘭特原油", "布蘭特"))
+
+
+def _mb_item(snap, mode):
+    """回傳選單列要顯示的 (名稱, 價格, 漲跌文字, 顏色)。"""
+    if not snap:
+        return ("台股", "", "", "flat")
+    tk = snap.get("ticker") or []
+    find = lambda pred: next((t for t in tk if pred(t[0])), None)
+    if mode == "icon":
+        return ("台股", "", "", "flat")
+    if mode == "pl":
+        if snap.get("pf"):
+            plt, rett, ck = snap["pf"]
+            return ("損益", plt, rett, ck)
+        return ("台股", "", "", "flat")
+    if mode == "rotate" and tk:
+        t = tk[_mac["rot"] % len(tk)]
+        return (_mb_short(t[0]), t[1], t[2], t[3])
+    if mode == "auto":
+        mode = {"tw": "t00", "night": "txf", "us": "sox"}.get(snap.get("view"), "t00")
+    t = None
+    if mode == "txf":
+        t = find(lambda n: n.startswith("台指期"))
+    elif mode == "sox":
+        t = find(lambda n: n == "費城半導體")
+    if t is None:
+        t = find(lambda n: n == "加權")
+    if t is None:
+        return ("台股", "", "", "flat")
+    return (_mb_short(t[0]), t[1], t[2], t[3])
+
+
+def _mac_snapshot_loop():
+    """背景更新選單列的資料;程式存活期間也持續回報,選單列在時程式不會自動結束。"""
+    while _mac["ok"]:
+        client_beat(MAC_CID)
+        try:
+            _mac["snap"] = _build_snapshot(force_ticker=True)
+        except Exception as e:
+            log(f"選單列資料更新失敗:{type(e).__name__}: {e}")
+        _mac_call(lambda: _mac["shell"] and _mac["shell"].refreshTitle())
+        st = load_data().get("state", {})
+        mode = st.get("tw-mb-show", "auto")
+        wait = 30
+        if _mac["snap"]:
+            wait = max(30, min(300, _mac["snap"]["cfg"]["refresh"] * 60))
+        if mode == "rotate":                            # 輪播:每 4 秒換一項,資料仍依更新週期抓取
+            end = time.time() + wait
+            while time.time() < end and _mac["ok"] and not _mac["wake"].is_set():
+                time.sleep(4)
+                _mac["rot"] += 1
+                _mac_call(lambda: _mac["shell"] and _mac["shell"].refreshTitle())
+        else:
+            _mac["wake"].wait(wait)
+        _mac["wake"].clear()
+
+
+def _mac_build_classes():
+    """在 PyObjC 可用時才定義 Objective-C 類別(同一個程式只能定義一次)。"""
+    import objc
+    import AppKit
+    import WebKit
+    from Foundation import NSObject, NSURL, NSURLRequest, NSMakeRect, NSMakeSize
+
+    NSViewWidthSizable, NSViewHeightSizable, NSViewMinYMargin = 2, 16, 8
+    MASK = (1 << 0) | (1 << 3) | (1 << 7) | (1 << 15)   # Titled | Resizable | NonactivatingPanel | FullSizeContentView
+
+    class TWDragStrip(AppKit.NSView):
+        """覆蓋在小工具標題列上的透明區域:按住即可拖曳移動視窗(右側保留給 ☰ 按鈕)。"""
+
+        def mouseDownCanMoveWindow(self):
+            return True
+
+        def mouseDown_(self, event):
+            self.window().performWindowDragWithEvent_(event)
+
+    class TWShell(NSObject):
+        def init(self):
+            self = objc.super(TWShell, self).init()
+            if self is None:
+                return None
+            self.status = None
+            self.menu = None
+            self.panel = None
+            self.web = None
+            self.chartPanel = None
+            self.chartWeb = None
+            return self
+
+        # ── 選單列 ──
+        @objc.python_method
+        def setupStatusItem(self):
+            bar = AppKit.NSStatusBar.systemStatusBar()
+            self.status = bar.statusItemWithLength_(-1.0)          # NSVariableStatusItemLength
+            self.menu = AppKit.NSMenu.alloc().initWithTitle_("台股觀察")
+            self.menu.setAutoenablesItems_(False)
+            self.menu.setDelegate_(self)
+            self.status.setMenu_(self.menu)
+            self.refreshTitle()
+
+        @objc.python_method
+        def _color(self, ck):
+            return {"up": AppKit.NSColor.systemRedColor(), "down": AppKit.NSColor.systemGreenColor(),
+                    "faint": AppKit.NSColor.tertiaryLabelColor()}.get(ck, AppKit.NSColor.secondaryLabelColor())
+
+        @objc.python_method
+        def _attr(self, parts, size=13.0, tabs=None):
+            """parts: [(文字, 顏色代碼或 None, 粗體)] 組成帶顏色的文字。"""
+            out = AppKit.NSMutableAttributedString.alloc().init()
+            para = None
+            if tabs:
+                para = AppKit.NSMutableParagraphStyle.alloc().init()
+                para.setTabStops_([AppKit.NSTextTab.alloc().initWithTextAlignment_location_options_(
+                    AppKit.NSTextAlignmentRight, float(x), {}) for x in tabs])
+            for text, ck, bold in parts:
+                font = AppKit.NSFont.monospacedDigitSystemFontOfSize_weight_(size, 0.4 if bold else 0.0)
+                attrs = {AppKit.NSFontAttributeName: font,
+                         AppKit.NSForegroundColorAttributeName: self._color(ck) if ck else AppKit.NSColor.labelColor()}
+                if para is not None:
+                    attrs[AppKit.NSParagraphStyleAttributeName] = para
+                out.appendAttributedString_(AppKit.NSAttributedString.alloc().initWithString_attributes_(text, attrs))
+            return out
+
+        @objc.python_method
+        def refreshTitle(self):
+            if self.status is None:
+                return
+            mode = load_data().get("state", {}).get("tw-mb-show", "auto")
+            name, price, pct, ck = _mb_item(_mac["snap"], mode)
+            parts = [(name, None, False)]
+            if price:
+                parts += [(" " + price, ck if ck != "faint" else None, True)]
+            if pct and pct != "—":
+                parts += [(" " + pct.replace(" ", ""), ck, False)]
+            self.status.button().setAttributedTitle_(self._attr(parts, 12.0))
+
+        @objc.python_method
+        def _add(self, menu, title, action=None, rep=None, state=None, attr=None, enabled=True):
+            item = AppKit.NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(title, action, "")
+            if action:
+                item.setTarget_(self)
+            if rep is not None:
+                item.setRepresentedObject_(rep)
+            if state:
+                item.setState_(1)
+            if attr is not None:
+                item.setAttributedTitle_(attr)
+            item.setEnabled_(enabled)
+            menu.addItem_(item)
+            return item
+
+        def menuNeedsUpdate_(self, menu):
+            menu.removeAllItems()
+            snap = _mac["snap"]
+            st = load_data().get("state", {})
+            tabs = [250, 335]
+            if snap:
+                self._add(menu, f"{snap['title']}  {snap['status']}  {snap['time']}", enabled=False)
+                for label, val, chg, ck, *rest in snap["indices"]:
+                    key = rest[0] if rest else ""
+                    self._add(menu, label, "openChart:" if key else None, f"{key}|{label}",
+                              attr=self._attr([(label, None, False), ("\t" + val, None, True), ("\t" + chg, ck, False)], 13.0, tabs))
+                if snap.get("pf"):
+                    plt, rett, ck = snap["pf"]
+                    self._add(menu, "未實現損益", attr=self._attr([("未實現損益", None, False), ("\t" + plt, ck, True),
+                                                                    ("\t" + rett, ck, False)], 13.0, tabs))
+                menu.addItem_(AppKit.NSMenuItem.separatorItem())
+                pl_mode = snap["cfg"].get("rcol") == "pl"
+                for code, name, price, pct, ck, *rest in snap["rows"]:
+                    key = rest[0] if rest else code
+                    tag = rest[1] if len(rest) > 1 else ""
+                    rt, rck = (rest[2], rest[3]) if pl_mode and len(rest) > 3 else (pct, ck)
+                    label = f"{code} {name}".strip()
+                    price_txt = "\t" + price + (f" {tag}" if tag in ("漲停", "跌停") else "")
+                    self._add(menu, label, "openChart:", f"{key}|{label}",
+                              attr=self._attr([(label, None, False), (price_txt, ck, True), ("\t" + rt, rck, False)], 13.0, tabs))
+                if snap.get("empty"):
+                    self._add(menu, "尚無自選股,請在主畫面加入", enabled=False)
+            else:
+                self._add(menu, "資料載入中…", enabled=False)
+            menu.addItem_(AppKit.NSMenuItem.separatorItem())
+            info = _upd.get("info")
+            if info and info.get("version", 0) > APP_VERSION:
+                self._add(menu, f"有新版本 v{info['version']}:立即更新", "doUpdate:")
+            shown = bool(self.panel is not None and self.panel.isVisible())
+            self._add(menu, "隱藏小工具" if shown else "顯示小工具", "toggleWidget:")
+            self._add(menu, "打開主畫面", "openPage:")
+            sub = AppKit.NSMenu.alloc().initWithTitle_("選單列顯示")
+            sub.setAutoenablesItems_(False)
+            cur = st.get("tw-mb-show", "auto")
+            for k, label in MB_SHOW_OPTS:
+                self._add(sub, label, "setMenuBar:", k, state=(cur == k))
+            self._add(menu, "選單列顯示").setSubmenu_(sub)
+            sub2 = AppKit.NSMenu.alloc().initWithTitle_("透明度")
+            sub2.setAutoenablesItems_(False)
+            op = _widget_cfg(load_data())[0]
+            for pct in (100, 90, 80, 70, 60, 50, 40, 30):
+                self._add(sub2, f"{pct}%", "setOpacity:", str(pct / 100), state=abs(op - pct / 100) < 0.026)
+            self._add(menu, "小工具透明度").setSubmenu_(sub2)
+            self._add(menu, "小工具永遠置頂", "toggleTop:", state=_widget_cfg(load_data())[1])
+            menu.addItem_(AppKit.NSMenuItem.separatorItem())
+            self._add(menu, "結束台股觀察", "quitApp:")
+
+        # ── 選單動作 ──
+        def openChart_(self, sender):
+            key, _, label = str(sender.representedObject()).partition("|")
+            self.showWidget()
+            self._runJS(f"window.twOpenChart && window.twOpenChart({json.dumps(key)}, {json.dumps(label)})", retries=6)
+
+        def toggleWidget_(self, sender):
+            if self.panel is not None and self.panel.isVisible():
+                self.hideWidget()
+                update_data(lambda d: d.__setitem__("mode", "page"))
+            else:
+                self.showWidget()
+                update_data(lambda d: d.__setitem__("mode", "widget"))
+
+        def openPage_(self, sender):
+            threading.Thread(target=open_page, daemon=True).start()
+
+        def setMenuBar_(self, sender):
+            v = str(sender.representedObject())
+            update_data(lambda d: d["state"].update({"tw-mb-show": v}))
+            _mac["wake"].set()
+            self.refreshTitle()
+
+        def setOpacity_(self, sender):
+            v = float(str(sender.representedObject()))
+            update_data(lambda d: d["state"].update({"tw-w-opacity": str(v)}))
+            self.applyStyle(v, _widget_cfg(load_data())[1])
+
+        def toggleTop_(self, sender):
+            op, top = _widget_cfg(load_data())
+            update_data(lambda d: d["state"].update({"tw-w-top": "0" if top else "1"}))
+            self.applyStyle(op, not top)
+
+        def doUpdate_(self, sender):
+            threading.Thread(target=_mac_update, daemon=True).start()
+
+        def quitApp_(self, sender):
+            threading.Thread(target=shutdown_app, args=("使用者從選單列結束程式",), daemon=True).start()
+
+        # ── 小工具面板 ──
+        @objc.python_method
+        def _makePanel(self, url, autosave, w, h, min_w, min_h):
+            screen = AppKit.NSScreen.mainScreen().visibleFrame()
+            x = screen.origin.x + screen.size.width - w - 16
+            y = screen.origin.y + 16
+            panel = AppKit.NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
+                NSMakeRect(x, y, w, h), MASK, 2, False)                # NSBackingStoreBuffered
+            panel.setTitle_("台股觀察 小工具")
+            panel.setTitlebarAppearsTransparent_(True)
+            panel.setTitleVisibility_(1)                                # NSWindowTitleHidden
+            for b in (0, 1, 2):                                         # 隱藏紅黃綠按鈕
+                btn = panel.standardWindowButton_(b)
+                if btn is not None:
+                    btn.setHidden_(True)
+            panel.setHidesOnDeactivate_(False)
+            panel.setReleasedWhenClosed_(False)
+            panel.setBecomesKeyOnlyIfNeeded_(True)
+            panel.setMinSize_(NSMakeSize(min_w, min_h))
+            panel.setFrameAutosaveName_(autosave)                       # 系統自動記住位置與大小
+            panel.setFrameUsingName_(autosave)                          # 有記錄就還原上次的位置與大小
+            content = panel.contentView()
+            bounds = content.bounds()
+            cfgw = WebKit.WKWebViewConfiguration.alloc().init()
+            web = WebKit.WKWebView.alloc().initWithFrame_configuration_(bounds, cfgw)
+            web.setAutoresizingMask_(NSViewWidthSizable | NSViewHeightSizable)
+            try:
+                web.setValue_forKey_(False, "drawsBackground")
+            except Exception:
+                pass
+            content.addSubview_(web)
+            strip = TWDragStrip.alloc().initWithFrame_(NSMakeRect(0, bounds.size.height - 30, bounds.size.width - 44, 30))
+            strip.setAutoresizingMask_(NSViewWidthSizable | NSViewMinYMargin)
+            content.addSubview_(strip)
+            web.loadRequest_(NSURLRequest.requestWithURL_(NSURL.URLWithString_(url)))
+            return panel, web
+
+        @objc.python_method
+        def applyStyle(self, opacity, top):
+            for p in (self.panel, self.chartPanel):
+                if p is None:
+                    continue
+                p.setAlphaValue_(max(0.2, min(1.0, float(opacity))))
+                p.setLevel_(3 if top else 0)                            # NSFloatingWindowLevel / Normal
+                p.setCollectionBehavior_((1 | 256) if top else 0)       # 所有桌面空間 + 全螢幕 App 上方
+
+        @objc.python_method
+        def _bg(self):
+            dark = load_data().get("state", {}).get("tw-w-theme", load_data().get("state", {}).get("tw-theme")) == "dark"
+            c = (28, 33, 40) if dark else (255, 255, 255)
+            return AppKit.NSColor.colorWithSRGBRed_green_blue_alpha_(c[0] / 255, c[1] / 255, c[2] / 255, 1.0)
+
+        @objc.python_method
+        def showWidget(self):
+            if self.panel is None:
+                self.panel, self.web = self._makePanel(f"http://127.0.0.1:{ACTIVE_PORT}/widget?shell=mac",
+                                                       "TwDashboardWidget", 330, 430, 280, 150)
+            self.panel.setBackgroundColor_(self._bg())
+            op, top = _widget_cfg(load_data())
+            self.applyStyle(op, top)
+            self.panel.orderFrontRegardless()
+
+        @objc.python_method
+        def hideWidget(self):
+            if self.panel is not None:
+                self.panel.orderOut_(None)
+            if self.chartPanel is not None:
+                self.chartPanel.orderOut_(None)
+
+        @objc.python_method
+        def resetSize(self):
+            if self.panel is None:
+                return
+            screen = AppKit.NSScreen.mainScreen().visibleFrame()
+            w, h = 330, 430
+            self.panel.setFrame_display_(NSMakeRect(screen.origin.x + screen.size.width - w - 16, screen.origin.y + 16, w, h), True)
+
+        @objc.python_method
+        def openChartWindow(self, key, label):
+            q = urllib.parse.urlencode({"shell": "mac", "chart": key, "label": label})
+            url = f"http://127.0.0.1:{ACTIVE_PORT}/widget?{q}"
+            if self.chartPanel is None:
+                self.chartPanel, self.chartWeb = self._makePanel(url, "TwDashboardChart", 440, 250, 300, 160)
+            else:
+                self.chartWeb.loadRequest_(NSURLRequest.requestWithURL_(NSURL.URLWithString_(url)))
+            self.chartPanel.setBackgroundColor_(self._bg())
+            op, top = _widget_cfg(load_data())
+            self.applyStyle(op, top)
+            self.chartPanel.orderFrontRegardless()
+
+        @objc.python_method
+        def closeChartWindow(self):
+            if self.chartPanel is not None:
+                self.chartPanel.orderOut_(None)
+
+        @objc.python_method
+        def _runJS(self, js, retries=0):
+            if self.web is None:
+                return
+            if self.web.isLoading() and retries > 0:            # 面板剛建立、網頁還沒載入完成:稍後再試
+                from PyObjCTools import AppHelper
+                AppHelper.callLater(0.5, self._runJS, js, retries - 1)
+                return
+            self.web.evaluateJavaScript_completionHandler_(js, None)
+
+    return TWShell
+
+
+def _mac_update():
+    try:
+        v = apply_update()
+        restart_app(f"更新為 v{v}")
+    except Exception as e:
+        log(f"更新失敗:{e}")
+
+
+def _mac_prepare_app():
+    """允許內嵌網頁連到本機程式,並設為選單列程式(不在 Dock 顯示圖示)。"""
+    import AppKit
+    try:
+        info = AppKit.NSBundle.mainBundle().infoDictionary()
+        info["NSAppTransportSecurity"] = {"NSAllowsArbitraryLoads": True, "NSAllowsLocalNetworking": True}
+        info["CFBundleName"] = "台股觀察"
+    except Exception as e:
+        log(f"無法調整 App 設定(可忽略):{e}")
+    app = AppKit.NSApplication.sharedApplication()
+    app.setActivationPolicy_(1)                                     # NSApplicationActivationPolicyAccessory
+    return app
+
+
+def _mac_run(server):
+    """Mac 原生模式:伺服器放到背景執行緒,主執行緒跑 AppKit 事件迴圈。"""
+    from PyObjCTools import AppHelper
+    _mac_prepare_app()
+    shell_cls = _mac_build_classes()
+    shell = shell_cls.alloc().init()
+    _mac["shell"], _mac["ok"] = shell, True
+    shell.setupStatusItem()
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=_mac_snapshot_loop, daemon=True).start()
+    client_beat(MAC_CID)
+    log("Mac 選單列與原生小工具已啟用")
+
+    def on_error(*a):
+        log("Mac 介面發生未預期的錯誤(已略過)")
+        return True                                                 # 繼續執行,不跳出警告視窗
+    AppHelper.runEventLoop(installInterrupt=False, unexpectedErrorAlert=on_error)
+    _mac["ok"] = False
+    try:
+        server.shutdown()
+    except Exception:
+        pass
+
+
+def _mac_stop():
+    from PyObjCTools import AppHelper
+    if _mac["ok"]:
+        AppHelper.callAfter(AppHelper.stopEventLoop)
 
 
 def run():
@@ -5323,12 +6139,14 @@ def run():
         raise RuntimeError(f"連接埠 {PORT}–{PORT + 9} 都無法使用:{last_err}")
 
     _server, ACTIVE_PORT = server, port
+    use_mac = _mac_native_available()
+    _mac["ok"] = use_mac                                # 先標記,讓稍後開啟的小工具走原生面板
     mode = load_data().get("mode", "page")
     log(f"台股觀察 v{APP_VERSION} 已啟動:http://localhost:{port}(模式:{'小工具' if mode == 'widget' else '網頁'})")
     print("=" * 46)
     print(f"  台股觀察儀表板(本機伺服器 v{APP_VERSION})")
     print(f"  網址: http://localhost:{port}")
-    print("  關閉所有畫面後,程式會自動結束")
+    print("  關閉所有畫面後,程式會自動結束" if not use_mac else "  已在選單列顯示;從選單列可結束程式")
     print("=" * 46)
     threading.Thread(target=_bg_recorder, daemon=True).start()
     threading.Thread(target=_bg_futures, daemon=True).start()
@@ -5338,7 +6156,17 @@ def run():
     else:
         _dtimer(0.8, open_ui).start()
     threading.Thread(target=_update_bg, daemon=True).start()
-    server.serve_forever()
+    if use_mac:
+        try:
+            _mac_run(server)
+        except Exception as e:                          # 原生介面失敗:退回瀏覽器版,程式照常運作
+            _mac["ok"] = False
+            log(f"Mac 原生介面無法啟用,改用瀏覽器版:{type(e).__name__}: {e}")
+            traceback.print_exc()
+            _dtimer(3, lambda: None if _ever_client else open_ui()).start()   # 原本要開的畫面改用瀏覽器開啟
+            server.serve_forever()
+    else:
+        server.serve_forever()
     server.server_close()                               # 立即釋放連接埠,讓更新後的新程式能接手
     log("伺服器已停止")
 
